@@ -1,0 +1,4 @@
+<resources>
+    <string name="next_alarm">Ближайший звонок</string>
+    <string name="empty_alarms">Будильников пока нет</string>
+</resources>
