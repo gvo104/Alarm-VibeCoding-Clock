@@ -1,0 +1,5 @@
+<resources>
+    <string name="alarm_channel">Звонки будильника</string>
+    <string name="alarm_notification">Пробный звонок</string>
+    <string name="alarm_stop">Остановить</string>
+</resources>
