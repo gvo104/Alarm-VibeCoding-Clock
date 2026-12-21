@@ -11,8 +11,8 @@ android {
         applicationId = "com.jover.alarm"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -20,6 +20,8 @@ android {
 }
 
 dependencies {
+    implementation(project(":core:alarm"))
+    implementation(libs.androidx.lifecycle.compose)
     implementation(project(":core:designsystem"))
     implementation(project(":feature:alarms"))
     implementation(platform(libs.compose.bom))

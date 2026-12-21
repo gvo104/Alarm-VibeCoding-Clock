@@ -11,6 +11,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":core:alarm"))
     implementation(project(":core:designsystem"))
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.material3)
