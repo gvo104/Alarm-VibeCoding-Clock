@@ -27,7 +27,10 @@ internal class AndroidAlarmScheduler(
 
     override fun schedule(event: AlarmEvent): AlarmAccess {
         val access = access()
-        if (access != AlarmAccess.Ready) return access
+        if (access != AlarmAccess.Ready) {
+            cancel(event)
+            return access
+        }
         val show = PendingIntent.getActivity(app, 0, Intent(app, home), PendingIntent.FLAG_IMMUTABLE)
         val operation = PendingIntent.getForegroundService(
             app, 0, AlarmService.intent(app, event), PendingIntent.FLAG_IMMUTABLE,

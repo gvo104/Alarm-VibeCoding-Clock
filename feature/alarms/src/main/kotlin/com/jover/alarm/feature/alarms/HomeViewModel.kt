@@ -1,0 +1,111 @@
+package com.jover.alarm.feature.alarms
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.jover.alarm.core.alarm.AlarmEngine
+import com.jover.alarm.core.schedule.Alarm
+import com.jover.alarm.core.schedule.AlarmAccess
+import com.jover.alarm.core.schedule.AlarmPlan
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+
+data class HomeState(
+    val plans: List<AlarmPlan>,
+    val access: AlarmAccess,
+    val fullScreen: Boolean,
+    val now: Instant,
+    val probeDenied: Boolean = false,
+) {
+    val alarms = plans.filterNot { it.alarm.id == AlarmEngine.PROBE }
+    val probe = plans.firstOrNull { it.alarm.id == AlarmEngine.PROBE }?.event
+    val next = if (access != AlarmAccess.Ready) null else plans
+        .filter { it.nextAt?.isAfter(now) == true }
+        .minByOrNull { checkNotNull(it.nextAt) }
+
+    val blocked = access == AlarmAccess.ExactAlarmsDisabled ||
+        (access == AlarmAccess.NotificationsDisabled && (probeDenied || plans.any { it.alarm.enabled }))
+}
+
+private val dateFormat = DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.forLanguageTag("ru"))
+
+internal fun nextDetail(now: Instant, at: Instant, zone: ZoneId): String {
+    val today = now.atZone(zone).toLocalDate()
+    val next = at.atZone(zone).toLocalDate()
+    val day = when (next) {
+        today -> "Сегодня"
+        today.plusDays(1) -> "Завтра"
+        else -> next.format(dateFormat).replaceFirstChar { it.titlecase() }
+    }
+    val minutes = (Duration.between(now, at).toMillis() + 59_999) / 60_000
+    val remaining = buildList {
+        if (minutes >= 1440) add("${minutes / 1440} д")
+        if (minutes / 60 % 24 > 0) add("${minutes / 60 % 24} ч")
+        if (minutes % 60 > 0) add("${minutes % 60} мин")
+    }.joinToString(" ")
+    return "$day · через $remaining"
+}
+
+sealed interface HomeAction {
+    data class Save(val alarm: Alarm) : HomeAction
+    data class Toggle(val id: String, val enabled: Boolean) : HomeAction
+    data class Delete(val id: String) : HomeAction
+    data object StartProbe : HomeAction
+    data object CancelProbe : HomeAction
+    data class MoveProbe(val at: Long) : HomeAction
+}
+
+class HomeViewModel(private val engine: AlarmEngine) : ViewModel() {
+    private val repository = engine.repository
+    private val access = MutableStateFlow(engine.access())
+    private val fullScreen = MutableStateFlow(engine.canShowFullScreen())
+    private val probeDenied = MutableStateFlow(false)
+
+    // Restart the countdown immediately when returning from the background.
+    private val ticks = flow {
+        while (true) {
+            val now = System.currentTimeMillis()
+            emit(Instant.ofEpochMilli(now))
+            delay(60_000L - now % 60_000L)
+        }
+    }
+
+    val home = combine(repository.plans, access, fullScreen, ticks, probeDenied, ::HomeState)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), null)
+
+    fun refresh(deniedProbe: Boolean = false) {
+        fullScreen.value = engine.canShowFullScreen()
+        access.value = engine.access()
+        probeDenied.value = access.value == AlarmAccess.NotificationsDisabled && (deniedProbe || probeDenied.value)
+        update { repository.restore() }
+    }
+
+    fun handle(action: HomeAction) = update {
+        when (action) {
+            is HomeAction.Save -> repository.save(action.alarm)
+            is HomeAction.Toggle -> repository.setEnabled(action.id, action.enabled)
+            is HomeAction.Delete -> {
+                repository.delete(action.id)
+                AlarmAccess.Ready
+            }
+            HomeAction.StartProbe -> engine.schedule()
+            HomeAction.CancelProbe -> {
+                engine.cancel()
+                AlarmAccess.Ready
+            }
+            is HomeAction.MoveProbe -> engine.moveLater(action.at)
+        }
+    }
+
+    private fun update(operation: suspend () -> AlarmAccess) {
+        viewModelScope.launch {
+            val result = operation()
+            access.value = if (result == AlarmAccess.Ready) engine.access() else result
+        }
+    }
+}

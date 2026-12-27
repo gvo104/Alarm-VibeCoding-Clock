@@ -23,7 +23,7 @@ interface AlarmOwner {
 sealed interface AlarmState {
     data object Idle : AlarmState
     data class Scheduled(val at: Long) : AlarmState
-    data class Ringing(val at: Long) : AlarmState
+    data class Ringing(val at: Long, val title: String) : AlarmState
 }
 
 class AlarmEngine(
@@ -38,7 +38,7 @@ class AlarmEngine(
     private val ringing = MutableStateFlow<AlarmState.Ringing?>(null)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    // The temporary probe screen shows only its own row. The next home screen can observe all plans.
+    // The probe controls are independent of the regular alarms displayed on the home screen.
     val state = combine(repository.plans, ringing) { plans, active ->
         val probe = plans.firstOrNull { it.alarm.id == PROBE }?.event
         active ?: probe?.let { AlarmState.Scheduled(it.at) } ?: AlarmState.Idle
@@ -53,6 +53,8 @@ class AlarmEngine(
 
     fun canShowFullScreen(): Boolean =
         Build.VERSION.SDK_INT < 34 || notifications.canUseFullScreenIntent()
+
+    fun access() = scheduler.access()
 
     suspend fun schedule(): AlarmAccess = probeEdits.withLock {
         if (ringing.value != null || repository.find(PROBE)?.event != null) return AlarmAccess.Ready
@@ -69,23 +71,24 @@ class AlarmEngine(
     suspend fun cancel() = probeEdits.withLock { repository.delete(PROBE) }
 
     fun stop(at: Long) {
-        if (ringing.value == AlarmState.Ringing(at)) app.stopService(Intent(app, AlarmService::class.java))
+        if (ringing.value?.at == at) app.stopService(Intent(app, AlarmService::class.java))
     }
 
-    internal suspend fun begin(event: AlarmEvent): Boolean = probeEdits.withLock {
-        if (!repository.consume(event)) return false
-        ringing.value = AlarmState.Ringing(event.at)
-        true
+    internal suspend fun begin(event: AlarmEvent): AlarmState.Ringing? = probeEdits.withLock {
+        val alarm = repository.consumeAlarm(event) ?: return null
+        val title = if (alarm.id == PROBE) app.getString(R.string.alarm_notification)
+        else alarm.label.ifBlank { app.getString(R.string.alarm_default) }
+        AlarmState.Ringing(event.at, title).also { ringing.value = it }
     }
 
     internal fun finish(at: Long) {
-        ringing.compareAndSet(AlarmState.Ringing(at), null)
+        ringing.update { current -> current?.takeUnless { it.at == at } }
     }
 
-    internal companion object {
-        const val CHANNEL = "alarms"
+    companion object {
+        internal const val CHANNEL = "alarms"
         const val PROBE = "probe"
-        const val TEST_DELAY_MS = 120_000L
-        const val RING_DURATION_MS = 120_000L
+        private const val TEST_DELAY_MS = 120_000L
+        internal const val RING_DURATION_MS = 120_000L
     }
 }

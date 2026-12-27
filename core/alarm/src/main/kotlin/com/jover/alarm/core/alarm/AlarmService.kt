@@ -36,8 +36,9 @@ class AlarmService : Service() {
             return START_NOT_STICKY
         }
         scope.launch {
-            if (event != null && engine.begin(event)) {
-                startRinging(event)
+            val ringing = event?.let { engine.begin(it) }
+            if (event != null && ringing != null) {
+                startRinging(event, ringing.title)
             } else if (active == null) {
                 stopSelf(startId)
             }
@@ -45,12 +46,12 @@ class AlarmService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun startRinging(event: AlarmEvent) {
+    private fun startRinging(event: AlarmEvent, title: String) {
         if (active != null) releaseOutput()
         active = event
         startForeground(
             NOTIFICATION_ID,
-            notification(event),
+            notification(event, title),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
         )
         wakeLock = getSystemService(PowerManager::class.java)
@@ -74,7 +75,7 @@ class AlarmService : Service() {
         wakeLock?.let { if (it.isHeld) it.release() }
     }
 
-    private fun notification(event: AlarmEvent): Notification {
+    private fun notification(event: AlarmEvent, title: String): Notification {
         val show = PendingIntent.getActivity(
             this, 0,
             Intent(this, engine.ringingScreen).setData(eventUri(event)),
@@ -87,7 +88,7 @@ class AlarmService : Service() {
             .setSmallIcon(R.drawable.ic_alarm)
             .setCategory(Notification.CATEGORY_ALARM)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setContentTitle(getString(R.string.alarm_notification))
+            .setContentTitle(title)
             .setContentText(DateFormat.getTimeFormat(this).format(Date(event.at)))
             .setContentIntent(show)
             .setOngoing(true)
