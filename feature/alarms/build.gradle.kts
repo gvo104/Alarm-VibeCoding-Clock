@@ -11,6 +11,7 @@ android {
 }
 
 dependencies {
+    implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.viewmodel)
     implementation(project(":core:alarm"))
     implementation(project(":core:designsystem"))
