@@ -71,7 +71,7 @@ class AlarmRepositoryTest {
             assertTrue(repo.find(seven.id)!!.event in scheduled)
         }
         open(sunday.plusSeconds(3600)).use { repo ->
-            assertFalse(repo.consume(AlarmEvent(seven.id, sunday.plusSeconds(3600).toEpochMilli())))
+            assertNull(repo.consumeAlarm(AlarmEvent(seven.id, sunday.plusSeconds(3600).toEpochMilli())))
             repo.delete(seven.id)
             assertNull(repo.find(seven.id))
             assertEquals(other.id, scheduled.single().id)
@@ -81,12 +81,12 @@ class AlarmRepositoryTest {
     @Test fun deliveryAcceptedOnceEvenWithTwoCallbacks() = runBlocking {
         open(sunday).use { repo ->
             repo.save(seven)
-            assertFalse(repo.consume(scheduled.single()))
+            assertNull(repo.consumeAlarm(scheduled.single()))
         }
         val event = scheduled.single()
         open(sunday.plusSeconds(3600)).use { repo ->
-            val results = List(2) { async { repo.consume(event) } }.awaitAll()
-            assertEquals(1, results.count { it })
+            val results = List(2) { async { repo.consumeAlarm(event) } }.awaitAll()
+            assertEquals(listOf(seven), results.filterNotNull())
             assertFalse(repo.find(seven.id)!!.alarm.enabled)
             assertNull(repo.nearest.first())
             assertTrue(scheduled.isEmpty())
@@ -99,8 +99,8 @@ class AlarmRepositoryTest {
         open(sunday).use { it.save(seven.copy(days = setOf(MONDAY, SUNDAY))) }
         val event = scheduled.single()
         open(sunday.plusSeconds(3601)).use { repo ->
-            assertTrue(repo.consume(event))
-            assertFalse(repo.consume(event))
+            assertEquals(seven.label, repo.consumeAlarm(event)?.label)
+            assertNull(repo.consumeAlarm(event))
             assertEquals(sunday.plusSeconds(90000).toEpochMilli(), scheduled.single().at)
         }
     }

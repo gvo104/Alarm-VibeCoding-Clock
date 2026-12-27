@@ -1,0 +1,119 @@
+package com.jover.alarm
+
+import android.Manifest
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
+import com.jover.alarm.core.alarm.AlarmOwner
+import com.jover.alarm.core.designsystem.JoverTheme
+import com.jover.alarm.core.schedule.*
+import com.jover.alarm.feature.alarms.AlarmsScreen
+import com.jover.alarm.feature.alarms.HomeState
+import java.time.Instant
+import java.time.LocalTime
+import java.time.ZoneOffset.UTC
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+
+class HomeTest {
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    private fun waitFor(matcher: SemanticsMatcher) {
+        compose.waitUntil(5_000) { compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun createEditAndDeleteFromHome() {
+        val app = compose.activity.application
+        val repo = (app as AlarmOwner).alarms.repository
+        InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(
+            app.packageName, Manifest.permission.POST_NOTIFICATIONS,
+        )
+        val time = LocalTime.now().plusHours(3).withSecond(0).withNano(0)
+        val label = "Проверка редактора"
+        val switch = hasContentDescription("$time · $label") and isToggleable()
+        try {
+            waitFor(hasContentDescription("Добавить будильник"))
+            compose.onNodeWithContentDescription("Добавить будильник").performClick()
+            compose.onNodeWithText("Часы").performTextReplacement(time.hour.toString())
+            compose.onNodeWithText("Минуты").performTextReplacement(time.minute.toString())
+            compose.onNodeWithText("Подпись").performTextReplacement(label)
+            compose.onNodeWithContentDescription("понедельник").performClick()
+            compose.onNodeWithText("Сохранить").performScrollTo().performClick()
+            waitFor(switch)
+            compose.onNode(switch).assertIsOn()
+            compose.onNodeWithText(time.toString()).performClick()
+            compose.onNodeWithContentDescription("понедельник").assertIsOn().performClick()
+            compose.onNodeWithText("Сохранить").performScrollTo().performClick()
+            waitFor(hasText("Один раз · $label"))
+            compose.onNodeWithText(time.toString()).performClick()
+            compose.onNodeWithText("Удалить").performScrollTo().performClick()
+            compose.onNodeWithText("Удалить будильник").performClick()
+            waitFor(hasText("Будильников пока нет"))
+        } finally {
+            runBlocking {
+                repo.plans.first().filter { it.alarm.label == label }.forEach { repo.delete(it.alarm.id) }
+            }
+        }
+    }
+
+    @Test fun turningOffFirstAlarmUpdatesClockAndSurvivesRecreation() {
+        val app = compose.activity.application
+        val engine = (app as AlarmOwner).alarms
+        val repo = engine.repository
+        InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(
+            app.packageName, Manifest.permission.POST_NOTIFICATIONS,
+        )
+        val time = LocalTime.now().plusHours(2).withSecond(0).withNano(0)
+        val first = Alarm(time, label = "Первый")
+        val second = Alarm(time.plusMinutes(20), label = "Второй")
+        val toggle = hasContentDescription("$time · Первый") and isToggleable()
+        try {
+            runBlocking {
+                repo.save(first)
+                repo.save(second)
+            }
+            compose.activityRule.scenario.recreate()
+            waitFor(hasContentDescription(time.toString()))
+            compose.onNode(toggle).assertIsOn().performClick()
+            waitFor(hasContentDescription(second.time.toString()))
+            compose.activityRule.scenario.recreate()
+            waitFor(toggle)
+            compose.onNode(toggle).assertIsOff()
+            compose.onNodeWithContentDescription(second.time.toString()).performClick()
+            compose.onNodeWithText("Второй").assertExists()
+            compose.onNodeWithText("Отмена").performScrollTo().performClick()
+            compose.onNodeWithContentDescription("${second.time} · Второй").performClick()
+            waitFor(hasText("Нет активных будильников"))
+            compose.onNodeWithText("Без группы").assertIsDisplayed()
+            assertFalse(runBlocking { repo.find(second.id)!!.alarm.enabled })
+        } finally {
+            runBlocking {
+                repo.delete(first.id)
+                repo.delete(second.id)
+            }
+        }
+    }
+}
+
+class HomeAccessTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun missingExactAccessShowsSettingsInsteadOfAnUnconfirmedTime() {
+        val now = Instant.parse("2026-12-27T06:00:00Z")
+        val alarm = Alarm(LocalTime.of(7, 0), label = "Утро").planAfter(now, UTC)
+        val state = HomeState(listOf(alarm), AlarmAccess.ExactAlarmsDisabled, true, now)
+        var settings: AlarmAccess? = null
+        compose.setContent {
+            JoverTheme { AlarmsScreen("JoverAlarm", state, {}, { settings = it }) }
+        }
+        compose.onNodeWithText("недоступны точные сигналы", substring = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("07:00").assertDoesNotExist()
+        compose.onNodeWithContentDescription("07:00 · Утро").assertIsOn()
+        compose.onNodeWithText("Открыть настройки").performClick()
+        assertEquals(AlarmAccess.ExactAlarmsDisabled, settings)
+    }
+}

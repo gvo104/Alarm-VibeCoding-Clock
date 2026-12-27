@@ -8,7 +8,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -16,19 +15,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import com.jover.alarm.core.designsystem.*
+import com.jover.alarm.feature.alarms.summary
 import java.time.DayOfWeek
 import java.time.LocalTime
-import java.time.format.TextStyle
-import java.util.Locale
 
 internal fun MainActivity.demoAction(): (() -> Unit)? = {
     startActivity(Intent(this, DesignDemoActivity::class.java))
@@ -86,15 +79,6 @@ internal class SampleSchedule : ViewModel() {
 
     fun update(index: Int, group: SampleGroup) {
         groups = groups.toMutableList().apply { set(index, group) }
-    }
-}
-
-private fun Set<DayOfWeek>.summary(): String = when {
-    isEmpty() -> "Один раз"
-    this == weekdays -> "Пн–Пт"
-    size == 7 -> "Ежедневно"
-    else -> sorted().joinToString(", ") {
-        it.getDisplayName(TextStyle.SHORT, Locale.forLanguageTag("ru")).trimEnd('.').replaceFirstChar(Char::titlecase)
     }
 }
 
@@ -218,20 +202,7 @@ private fun DemoHeader(onRing: () -> Unit, onReset: () -> Unit, onExit: () -> Un
             )
         }
         Box {
-            IconButton(onClick = { menu = true }) {
-                val color = MaterialTheme.colorScheme.onSurface
-                Canvas(Modifier.size(28.dp).semantics { contentDescription = "Настройки демо" }) {
-                    val radius = size.minDimension / 2
-                    val stroke = radius * .2f
-                    drawCircle(color, radius * .72f, style = Stroke(stroke))
-                    drawCircle(color, radius * .25f, style = Stroke(stroke))
-                    repeat(10) { tooth ->
-                        rotate(tooth * 36f) {
-                            drawLine(color, Offset(center.x, 0f), Offset(center.x, radius * .25f), stroke * 1.25f)
-                        }
-                    }
-                }
-            }
+            SettingsButton("Настройки демо") { menu = true }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem({ Text("Экран звонка") }, onClick = { menu = false; onRing() })
                 DropdownMenuItem({ Text("Сбросить пример") }, onClick = { menu = false; onReset() })

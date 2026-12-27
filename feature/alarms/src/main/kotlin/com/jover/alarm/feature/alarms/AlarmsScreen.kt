@@ -1,23 +1,30 @@
 package com.jover.alarm.feature.alarms
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import com.jover.alarm.core.schedule.AlarmAccess
+import com.jover.alarm.core.alarm.AlarmEngine
 import com.jover.alarm.core.alarm.AlarmState
 import com.jover.alarm.core.designsystem.*
+import com.jover.alarm.core.schedule.Alarm
+import com.jover.alarm.core.schedule.AlarmAccess
+import com.jover.alarm.core.schedule.AlarmEvent
 import java.time.Instant
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -25,84 +32,223 @@ import java.util.Locale
 @Composable
 fun AlarmsScreen(
     title: String,
-    state: AlarmState,
-    access: AlarmAccess,
-    fullScreen: Boolean,
-    onAction: () -> Unit,
-    onSettings: () -> Unit,
-    onMoveLater: (Long) -> Unit,
+    state: HomeState,
+    onAction: (HomeAction) -> Unit,
+    onSettings: (AlarmAccess) -> Unit,
     onDemo: (() -> Unit)? = null,
 ) {
-    if (state is AlarmState.Ringing) {
-        RingingScreen(state.at, onAction)
-        return
-    }
-    val scheduled = (state as? AlarmState.Scheduled)?.at?.let(::localTime)
+    var editing by rememberSaveable { mutableStateOf<String?>(null) }
     val colors = MaterialTheme.colorScheme
+    val zone = ZoneId.systemDefault()
+    val next = state.next
+    val empty = state.alarms.isEmpty() && state.probe == null
     Surface(Modifier.fillMaxSize(), color = colors.background) {
-        Column(
-            modifier = Modifier.safeDrawingPadding().verticalScroll(rememberScrollState())
-                .padding(horizontal = JoverLayout.page, vertical = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Column(
-                Modifier.widthIn(max = JoverLayout.maxWidth).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(JoverLayout.gap),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    title,
-                    Modifier.fillMaxWidth().padding(start = 12.dp, bottom = 8.dp),
-                    style = MaterialTheme.typography.headlineLarge,
-                )
-                NextAlarmCard(
-                    heading = stringResource(R.string.next_alarm),
-                    time = scheduled,
-                    detail = if (scheduled == null) stringResource(R.string.empty_alarms)
-                    else stringResource(R.string.scheduled_detail, scheduled.format(seconds)),
-                )
-                JoverButton(
-                    stringResource(if (scheduled == null) R.string.schedule_test else R.string.alarm_cancel),
-                    onClick = onAction,
-                )
-                if (state is AlarmState.Scheduled) {
-                    JoverButton(
-                        stringResource(R.string.alarm_move_later),
-                        onClick = { onMoveLater(state.at) },
-                        secondary = true,
-                    )
+        BoxWithConstraints(Modifier.safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
+            val emptyHeight = (maxHeight - 114.dp).coerceAtLeast(0.dp) * .72f
+            Column(Modifier.widthIn(max = JoverLayout.maxWidth).fillMaxSize()) {
+                LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(JoverLayout.page),
+                ) {
+                    item(key = "header") {
+                        HomeHeader(title, state, onSettings, onDemo, onAction)
+                        Spacer(Modifier.height(JoverLayout.gap))
+                        if (state.blocked || !state.fullScreen) {
+                            AccessWarning(if (state.blocked) state.access else AlarmAccess.Ready, onSettings)
+                            Spacer(Modifier.height(JoverLayout.gap))
+                        }
+                    }
+                    if (empty) {
+                        item(key = "empty") { EmptyAlarms(Modifier.heightIn(min = emptyHeight)) }
+                    } else if (!state.blocked) {
+                        item(key = "next") {
+                            val at = next?.nextAt
+                            val edit = next?.alarm?.id?.takeUnless { it == AlarmEngine.PROBE }
+                            NextAlarmCard(
+                                heading = stringResource(R.string.next_alarm),
+                                time = at?.atZone(zone)?.toLocalTime(),
+                                detail = if (at == null) "Нет активных будильников"
+                                    else nextDetail(state.now, at, zone),
+                                onClick = edit?.let { id -> { editing = id } },
+                            )
+                            Spacer(Modifier.height(JoverLayout.gap))
+                        }
+                    }
+                    state.probe?.let { event ->
+                        item(key = "probe") {
+                            ProbeCard(event, onAction)
+                            Spacer(Modifier.height(JoverLayout.gap))
+                        }
+                    }
+                    if (state.alarms.isNotEmpty()) {
+                        item(key = "ungrouped") {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text("Без группы", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                                Text(
+                                    "${state.alarms.count { it.alarm.enabled }} из ${state.alarms.size}",
+                                    color = colors.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                        }
+                    }
+                    itemsIndexed(state.alarms, key = { _, plan -> "alarm:${plan.alarm.id}" }) { index, plan ->
+                        val alarm = plan.alarm
+                        val top = if (index == 0) 18.dp else 0.dp
+                        val bottom = if (index == state.alarms.lastIndex) 18.dp else 0.dp
+                        Surface(shape = RoundedCornerShape(top, top, bottom, bottom)) {
+                            AlarmRow(
+                                time = alarm.time,
+                                days = alarm.days.summary(),
+                                name = alarm.label,
+                                checked = alarm.enabled,
+                                onCheckedChange = { onAction(HomeAction.Toggle(alarm.id, it)) },
+                                onClick = { editing = alarm.id },
+                                divider = index != 0,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = JoverLayout.inset),
+                            )
+                        }
+                    }
                 }
-                val warning = when {
-                    access == AlarmAccess.NotificationsDisabled -> R.string.notification_warning
-                    access == AlarmAccess.ExactAlarmsDisabled -> R.string.exact_warning
-                    !fullScreen -> R.string.fullscreen_warning
-                    else -> null
-                }
-                Text(
-                    stringResource(warning ?: R.string.alarm_hint),
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    style = MaterialTheme.typography.bodyMedium,
-                    textAlign = TextAlign.Center,
-                    color = colors.onSurfaceVariant,
+                AddButton(
+                    "Добавить будильник",
+                    onClick = { editing = "" },
+                    modifier = Modifier.align(Alignment.End).padding(end = 20.dp, top = 8.dp, bottom = 20.dp),
                 )
-                if (warning != null) {
-                    TextButton(onClick = onSettings) { Text(stringResource(R.string.settings)) }
-                }
-                if (onDemo != null && scheduled == null) {
-                    JoverButton(stringResource(R.string.demo), onClick = onDemo, secondary = true)
+            }
+        }
+    }
+
+    editing?.let { id ->
+        val alarm = if (id.isEmpty()) remember { Alarm(LocalTime.of(7, 0)) }
+            else state.alarms.find { it.alarm.id == id }?.alarm ?: return@let
+        AlarmEditor(
+            title = if (id.isEmpty()) "Новый будильник" else "Будильник",
+            alarm = alarm,
+            onClose = { editing = null },
+            onSave = {
+                editing = null
+                onAction(HomeAction.Save(it))
+            },
+            onDelete = if (id.isEmpty()) null else ({
+                editing = null
+                onAction(HomeAction.Delete(id))
+            }),
+        )
+    }
+}
+
+@Composable
+private fun HomeHeader(
+    title: String,
+    state: HomeState,
+    onSettings: (AlarmAccess) -> Unit,
+    onDemo: (() -> Unit)?,
+    onAction: (HomeAction) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge)
+        Box {
+            SettingsButton("Настройки") { expanded = true }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                DropdownMenuItem({ Text("Настройки Android") }, onClick = {
+                    expanded = false
+                    onSettings(state.access)
+                })
+                if (state.probe == null) {
+                    DropdownMenuItem({ Text(stringResource(R.string.schedule_test)) }, onClick = {
+                        expanded = false
+                        onAction(HomeAction.StartProbe)
+                    })
+                    if (onDemo != null) {
+                        DropdownMenuItem({ Text(stringResource(R.string.demo)) }, onClick = {
+                            expanded = false
+                            onDemo()
+                        })
+                    }
                 }
             }
         }
     }
 }
 
-private val seconds = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
-
-private fun localTime(at: Long) = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalTime()
+@Composable
+private fun AccessWarning(access: AlarmAccess, onSettings: (AlarmAccess) -> Unit) {
+    val warning = when (access) {
+        AlarmAccess.NotificationsDisabled -> R.string.notification_warning
+        AlarmAccess.ExactAlarmsDisabled -> R.string.exact_warning
+        AlarmAccess.Ready -> R.string.fullscreen_warning
+    }
+    Surface(shape = MaterialTheme.shapes.large) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 16.dp, bottom = 4.dp)) {
+            Text(stringResource(warning), style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = { onSettings(access) }) { Text(stringResource(R.string.settings)) }
+        }
+    }
+}
 
 @Composable
-fun RingingScreen(at: Long, onStop: () -> Unit) {
-    RingingLayout(title = stringResource(R.string.alarm_test), time = localTime(at)) {
+private fun EmptyAlarms(modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier.fillMaxWidth().padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Canvas(Modifier.size(148.dp)) {
+            val r = size.minDimension / 2
+            repeat(60) { index ->
+                rotate(index * 6f) {
+                    val major = index % 5 == 0
+                    drawCircle(
+                        if (major) colors.onSurface else colors.outlineVariant,
+                        r * if (major) .047f else .023f, Offset(r, r * .05f),
+                    )
+                }
+            }
+            rotate(-55f) { drawLine(colors.onSurface, center, Offset(r, r * .52f), r * .073f, StrokeCap.Round) }
+            rotate(45f) { drawLine(colors.primary, center, Offset(r, r * .29f), r * .063f, StrokeCap.Round) }
+            drawCircle(colors.primary, r * .075f)
+        }
+        Spacer(Modifier.height(28.dp))
+        Text(stringResource(R.string.empty_alarms), style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Нажмите «+», чтобы добавить первый",
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+private val seconds = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
+
+@Composable
+private fun ProbeCard(event: AlarmEvent, onAction: (HomeAction) -> Unit) {
+    Surface(shape = MaterialTheme.shapes.large) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val time = Instant.ofEpochMilli(event.at).atZone(ZoneId.systemDefault()).format(seconds)
+            Text(stringResource(R.string.scheduled_detail, time), style = MaterialTheme.typography.titleMedium)
+            JoverButton(stringResource(R.string.alarm_cancel), onClick = { onAction(HomeAction.CancelProbe) })
+            JoverButton(
+                stringResource(R.string.alarm_move_later),
+                onClick = { onAction(HomeAction.MoveProbe(event.at)) },
+                secondary = true,
+            )
+        }
+    }
+}
+
+@Composable
+fun RingingScreen(ringing: AlarmState.Ringing, onStop: () -> Unit) {
+    val time = Instant.ofEpochMilli(ringing.at).atZone(ZoneId.systemDefault()).toLocalTime()
+    RingingLayout(title = ringing.title, time = time) {
         JoverButton(stringResource(R.string.alarm_stop), onClick = onStop)
     }
 }
@@ -110,5 +256,5 @@ fun RingingScreen(at: Long, onStop: () -> Unit) {
 @Preview
 @Composable
 private fun AlarmsPreview() {
-    JoverTheme { AlarmsScreen("JoverAlarm", AlarmState.Idle, AlarmAccess.Ready, true, {}, {}, {}) }
+    JoverTheme { AlarmsScreen("JoverAlarm", HomeState(emptyList(), AlarmAccess.Ready, true, Instant.now()), {}, {}) }
 }

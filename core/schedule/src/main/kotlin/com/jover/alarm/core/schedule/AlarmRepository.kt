@@ -64,12 +64,12 @@ class AlarmRepository private constructor(
         old.event?.let(scheduler::cancel)
     }
 
-    suspend fun consume(event: AlarmEvent): Boolean = change {
-        val current = find(event.id) ?: return@change false
+    suspend fun consumeAlarm(event: AlarmEvent): Alarm? = change {
+        val current = find(event.id) ?: return@change null
         val now = clock.instant()
-        if (current.event != event || now.toEpochMilli() < event.at) return@change false
+        if (current.event != event || now.toEpochMilli() < event.at) return@change null
         replace(current, current.afterDelivery(now, zone()))
-        !expired(event, now)
+        current.alarm.takeUnless { expired(event, now) }
     }
 
     // Do not advance an event that Android may already be delivering on a cold start.

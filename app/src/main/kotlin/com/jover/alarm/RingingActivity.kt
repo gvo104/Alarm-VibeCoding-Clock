@@ -22,7 +22,7 @@ class RingingActivity : ComponentActivity() {
             if (ringing == null || ringing.at != expected) {
                 LaunchedEffect(Unit) { finish() }
             } else {
-                JoverTheme { RingingScreen(ringing.at) { alarms.stop(ringing.at) } }
+                JoverTheme { RingingScreen(ringing) { alarms.stop(ringing.at) } }
             }
         }
     }
