@@ -1,0 +1,48 @@
+package com.jover.alarm.core.schedule
+
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalTime
+import java.time.ZoneId
+import java.util.UUID
+
+data class Alarm(
+    val time: LocalTime,
+    val days: Set<DayOfWeek> = emptySet(),
+    val label: String = "",
+    val enabled: Boolean = true,
+    val id: String = UUID.randomUUID().toString(),
+) {
+    init {
+        require(id.isNotBlank())
+        require(time.nano % 1_000_000 == 0) { "AlarmManager uses millisecond precision" }
+    }
+}
+
+data class AlarmEvent(val id: String, val at: Long)
+
+// A one-shot keeps its original instant until an explicit edit or reactivation.
+data class AlarmPlan(val alarm: Alarm, val nextAt: Instant?) {
+    init { require(alarm.enabled == (nextAt != null)) }
+    val event get() = nextAt?.let { AlarmEvent(alarm.id, it.toEpochMilli()) }
+}
+
+// Called when enabling or rescheduling, never just to display a saved one-shot.
+fun Alarm.planAfter(now: Instant, zone: ZoneId): AlarmPlan {
+    if (!enabled) return AlarmPlan(this, null)
+    val today = now.atZone(zone).toLocalDate()
+    for (offset in 0L..7L) {
+        val date = today.plusDays(offset)
+        if (days.isNotEmpty() && date.dayOfWeek !in days) continue
+        val local = date.atTime(time)
+        val transition = zone.rules.getTransition(local)
+        // Use the first valid minute in a gap, and only the earlier offset in an overlap.
+        val at = if (transition?.isGap == true) transition.instant else local.atZone(zone).toInstant()
+        if (at > now) return AlarmPlan(this, at)
+    }
+    error("No future occurrence for $time on $days")
+}
+
+internal fun AlarmPlan.afterDelivery(now: Instant, zone: ZoneId): AlarmPlan =
+    if (alarm.days.isEmpty()) AlarmPlan(alarm.copy(enabled = false), null)
+    else alarm.planAfter(now, zone)

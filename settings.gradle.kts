@@ -21,4 +21,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "JoverAlarm"
-include(":app", ":core:alarm", ":core:designsystem", ":feature:alarms")
+include(":app", ":core:alarm", ":core:designsystem", ":core:schedule", ":feature:alarms")

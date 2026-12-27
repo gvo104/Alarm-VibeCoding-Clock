@@ -1,17 +1,20 @@
 package com.jover.alarm.core.alarm
 
 import android.app.Activity
-import android.app.AlarmManager
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
-import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.provider.Settings
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import com.jover.alarm.core.schedule.AlarmAccess
+import com.jover.alarm.core.schedule.AlarmEvent
+import com.jover.alarm.core.schedule.AlarmRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 interface AlarmOwner {
     val alarms: AlarmEngine
@@ -23,20 +26,23 @@ sealed interface AlarmState {
     data class Ringing(val at: Long) : AlarmState
 }
 
-enum class AlarmAccess { Ready, NotificationsDisabled, ExactAlarmsDisabled }
-
-// A single test alarm. UI actions and service callbacks run on the main thread.
 class AlarmEngine(
     private val app: Application,
-    private val home: Class<out Activity>,
+    home: Class<out Activity>,
     internal val ringingScreen: Class<out Activity>,
 ) {
-    private val manager = app.getSystemService(AlarmManager::class.java)
     private val notifications = app.getSystemService(NotificationManager::class.java)
-    private val prefs = app.getSharedPreferences("alarm_probe", Context.MODE_PRIVATE)
-    private val boot = Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
-    private val current = MutableStateFlow(restore())
-    val state = current.asStateFlow()
+    private val scheduler = AndroidAlarmScheduler(app, home)
+    val repository = AlarmRepository.open(app, scheduler)
+    private val probeEdits = Mutex()
+    private val ringing = MutableStateFlow<AlarmState.Ringing?>(null)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    // The temporary probe screen shows only its own row. The next home screen can observe all plans.
+    val state = combine(repository.plans, ringing) { plans, active ->
+        val probe = plans.firstOrNull { it.alarm.id == PROBE }?.event
+        active ?: probe?.let { AlarmState.Scheduled(it.at) } ?: AlarmState.Idle
+    }.stateIn(scope, SharingStarted.Eagerly, AlarmState.Idle)
 
     init {
         val channel = NotificationChannel(CHANNEL, app.getString(R.string.alarm_channel), NotificationManager.IMPORTANCE_HIGH)
@@ -48,75 +54,37 @@ class AlarmEngine(
     fun canShowFullScreen(): Boolean =
         Build.VERSION.SDK_INT < 34 || notifications.canUseFullScreenIntent()
 
-    fun schedule(): AlarmAccess {
-        if (current.value != AlarmState.Idle) return AlarmAccess.Ready
-        if (!manager.canScheduleExactAlarms()) return AlarmAccess.ExactAlarmsDisabled
-        if (!notifications.areNotificationsEnabled() ||
-            notifications.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE
-        ) return AlarmAccess.NotificationsDisabled
-        val at = System.currentTimeMillis() + TEST_DELAY_MS
-        val show = PendingIntent.getActivity(app, 0, Intent(app, home), PendingIntent.FLAG_IMMUTABLE)
-        val operation = operation(at)
-        try {
-            manager.setAlarmClock(AlarmManager.AlarmClockInfo(at, show), operation)
-        } catch (_: SecurityException) {
-            operation.cancel()
-            return AlarmAccess.ExactAlarmsDisabled
-        }
-        // Keep only the pending event across process death. Never revive a ringing service.
-        prefs.edit().putLong("at", at).putInt("boot", boot).apply()
-        current.value = AlarmState.Scheduled(at)
-        return AlarmAccess.Ready
+    suspend fun schedule(): AlarmAccess = probeEdits.withLock {
+        if (ringing.value != null || repository.find(PROBE)?.event != null) return AlarmAccess.Ready
+        val access = scheduler.access()
+        if (access != AlarmAccess.Ready) return access
+        repository.saveOnce(PROBE, System.currentTimeMillis() + TEST_DELAY_MS)
     }
 
-    fun cancel() {
-        val scheduled = current.value as? AlarmState.Scheduled ?: return
-        val pending = operation(scheduled.at)
-        manager.cancel(pending)
-        pending.cancel()
-        clear()
+    suspend fun moveLater(at: Long): AlarmAccess = probeEdits.withLock {
+        if (at <= System.currentTimeMillis() || repository.find(PROBE)?.event?.at != at) return AlarmAccess.Ready
+        repository.saveOnce(PROBE, at + 60_000L)
     }
+
+    suspend fun cancel() = probeEdits.withLock { repository.delete(PROBE) }
 
     fun stop(at: Long) {
-        if (current.value != AlarmState.Ringing(at)) return
-        app.stopService(Intent(app, AlarmService::class.java))
+        if (ringing.value == AlarmState.Ringing(at)) app.stopService(Intent(app, AlarmService::class.java))
     }
 
-    internal fun begin(at: Long): Boolean {
-        if (current.value != AlarmState.Scheduled(at)) return false
-        prefs.edit().clear().apply()
-        current.value = AlarmState.Ringing(at)
-        return true
+    internal suspend fun begin(event: AlarmEvent): Boolean = probeEdits.withLock {
+        if (!repository.consume(event)) return false
+        ringing.value = AlarmState.Ringing(event.at)
+        true
     }
 
     internal fun finish(at: Long) {
-        if (current.value == AlarmState.Ringing(at)) clear()
+        ringing.compareAndSet(AlarmState.Ringing(at), null)
     }
-
-    private fun clear() {
-        prefs.edit().clear().apply()
-        current.value = AlarmState.Idle
-    }
-
-    private fun restore(): AlarmState {
-        val at = prefs.getLong("at", 0)
-        if (at == 0L || prefs.getInt("boot", -2) != boot) return AlarmState.Idle
-        if (System.currentTimeMillis() - at > RING_DURATION_MS) return AlarmState.Idle
-        // A force-stop may have removed the system event while leaving preferences intact.
-        if (at > System.currentTimeMillis() && PendingIntent.getForegroundService(
-                app, 0, AlarmService.intent(app, at),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE,
-            ) == null
-        ) return AlarmState.Idle
-        return AlarmState.Scheduled(at)
-    }
-
-    private fun operation(at: Long): PendingIntent = PendingIntent.getForegroundService(
-        app, 0, AlarmService.intent(app, at), PendingIntent.FLAG_IMMUTABLE,
-    )
 
     internal companion object {
         const val CHANNEL = "alarms"
+        const val PROBE = "probe"
         const val TEST_DELAY_MS = 120_000L
         const val RING_DURATION_MS = 120_000L
     }

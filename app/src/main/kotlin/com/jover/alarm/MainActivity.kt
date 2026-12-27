@@ -15,11 +15,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.jover.alarm.core.alarm.AlarmAccess
+import androidx.lifecycle.lifecycleScope
 import com.jover.alarm.core.alarm.AlarmOwner
 import com.jover.alarm.core.alarm.AlarmState
 import com.jover.alarm.core.designsystem.JoverTheme
+import com.jover.alarm.core.schedule.AlarmAccess
 import com.jover.alarm.feature.alarms.AlarmsScreen
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val alarms get() = (application as AlarmOwner).alarms
@@ -31,12 +33,16 @@ class MainActivity : ComponentActivity() {
     private val requestNotifications = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        access = if (granted) alarms.schedule() else AlarmAccess.NotificationsDisabled
+        if (granted) scheduleProbe() else access = AlarmAccess.NotificationsDisabled
     }
 
     override fun onResume() {
         super.onResume()
         fullScreen = alarms.canShowFullScreen()
+        lifecycleScope.launch {
+            val result = alarms.repository.restore()
+            if (result != AlarmAccess.Ready) access = result
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -57,11 +63,15 @@ class MainActivity : ComponentActivity() {
                     onAction = {
                         when (val shown = state) {
                             AlarmState.Idle -> scheduleOrRequestAccess()
-                            is AlarmState.Scheduled -> alarms.cancel()
+                            is AlarmState.Scheduled -> lifecycleScope.launch {
+                                alarms.cancel()
+                                access = AlarmAccess.Ready
+                            }
                             is AlarmState.Ringing -> alarms.stop(shown.at)
                         }
                     },
                     onSettings = ::openSettings,
+                    onMoveLater = { at -> lifecycleScope.launch { access = alarms.moveLater(at) } },
                     onDemo = openDemo,
                 )
             }
@@ -72,8 +82,12 @@ class MainActivity : ComponentActivity() {
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            access = alarms.schedule()
+            scheduleProbe()
         }
+    }
+
+    private fun scheduleProbe() {
+        lifecycleScope.launch { access = alarms.schedule() }
     }
 
     private fun openSettings() {
