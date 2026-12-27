@@ -11,33 +11,46 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.text.format.DateFormat
+import com.jover.alarm.core.schedule.AlarmEvent
 import java.util.Date
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 class AlarmService : Service() {
     private val engine get() = (application as AlarmOwner).alarms
     private val handler = Handler(Looper.getMainLooper())
-    private var activeAt: Long? = null
+    private val scope = MainScope()
+    private var active: AlarmEvent? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var output: AlarmOutput? = null
 
     override fun onBind(intent: Intent?) = null
 
     override fun onStartCommand(intent: Intent, flags: Int, startId: Int): Int {
-        val at = intent.data?.lastPathSegment?.toLongOrNull()
+        val parts = intent.data?.pathSegments
+        val at = parts?.getOrNull(1)?.toLongOrNull()
+        val event = if (at != null) AlarmEvent(parts.first(), at) else null
         if (intent.action == STOP) {
-            if (activeAt == null || activeAt == at) stopSelf()
+            if (active == null || active == event) stopSelf()
             return START_NOT_STICKY
         }
-        // An old or duplicate delivery must never interrupt a newer alarm.
-        if (activeAt != null) return START_NOT_STICKY
-        if (at == null || !engine.begin(at)) {
-            stopSelf(startId)
-            return START_NOT_STICKY
+        scope.launch {
+            if (event != null && engine.begin(event)) {
+                startRinging(event)
+            } else if (active == null) {
+                stopSelf(startId)
+            }
         }
-        activeAt = at
+        return START_NOT_STICKY
+    }
+
+    private fun startRinging(event: AlarmEvent) {
+        if (active != null) releaseOutput()
+        active = event
         startForeground(
             NOTIFICATION_ID,
-            notification(at),
+            notification(event),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
         )
         wakeLock = getSystemService(PowerManager::class.java)
@@ -45,33 +58,37 @@ class AlarmService : Service() {
             .apply { acquire(AlarmEngine.RING_DURATION_MS + 5_000) }
         handler.postDelayed({ stopSelf() }, AlarmEngine.RING_DURATION_MS)
         output = AlarmOutput(this).also { it.start() }
-        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
-        handler.removeCallbacksAndMessages(null)
-        output?.stop()
-        wakeLock?.let { if (it.isHeld) it.release() }
+        scope.cancel()
+        releaseOutput()
         stopForeground(STOP_FOREGROUND_REMOVE)
-        activeAt?.let(engine::finish)
+        active?.let { engine.finish(it.at) }
         super.onDestroy()
     }
 
-    private fun notification(at: Long): Notification {
+    private fun releaseOutput() {
+        handler.removeCallbacksAndMessages(null)
+        output?.stop()
+        wakeLock?.let { if (it.isHeld) it.release() }
+    }
+
+    private fun notification(event: AlarmEvent): Notification {
         val show = PendingIntent.getActivity(
             this, 0,
-            Intent(this, engine.ringingScreen).setData(eventUri(at)),
+            Intent(this, engine.ringingScreen).setData(eventUri(event)),
             PendingIntent.FLAG_IMMUTABLE,
         )
         val stop = PendingIntent.getService(
-            this, 0, intent(this, at).setAction(STOP), PendingIntent.FLAG_IMMUTABLE,
+            this, 0, intent(this, event).setAction(STOP), PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Builder(this, AlarmEngine.CHANNEL)
             .setSmallIcon(R.drawable.ic_alarm)
             .setCategory(Notification.CATEGORY_ALARM)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setContentTitle(getString(R.string.alarm_notification))
-            .setContentText(DateFormat.getTimeFormat(this).format(Date(at)))
+            .setContentText(DateFormat.getTimeFormat(this).format(Date(event.at)))
             .setContentIntent(show)
             .setOngoing(true)
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
@@ -83,9 +100,10 @@ class AlarmService : Service() {
     companion object {
         private const val NOTIFICATION_ID = 1
         private const val STOP = "com.jover.alarm.STOP"
-        private fun eventUri(at: Long) = Uri.parse("joveralarm://ring/$at")
+        private fun eventUri(event: AlarmEvent) = Uri.Builder().scheme("joveralarm").authority("ring")
+            .appendPath(event.id).appendPath(event.at.toString()).build()
 
-        internal fun intent(context: Context, at: Long): Intent =
-            Intent(context, AlarmService::class.java).setData(eventUri(at))
+        internal fun intent(context: Context, event: AlarmEvent): Intent =
+            Intent(context, AlarmService::class.java).setData(eventUri(event))
     }
 }

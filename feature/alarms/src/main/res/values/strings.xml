@@ -4,6 +4,7 @@
     <string name="schedule_test">Звонок через 2 минуты</string>
     <string name="alarm_test">Пробный звонок</string>
     <string name="alarm_cancel">Отменить звонок</string>
+    <string name="alarm_move_later">Перенести на минуту</string>
     <string name="alarm_stop">Остановить</string>
     <string name="alarm_hint">Сработает один раз. Звук и вибрация отключатся через 2 минуты.</string>
     <string name="notification_warning">Звонок не назначен. Включите уведомления и канал «Звонки будильника», чтобы остановить сигнал с экрана блокировки.</string>

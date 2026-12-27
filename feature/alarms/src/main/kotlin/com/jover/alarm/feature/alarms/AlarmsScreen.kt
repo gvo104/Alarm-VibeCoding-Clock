@@ -14,7 +14,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import com.jover.alarm.core.alarm.AlarmAccess
+import com.jover.alarm.core.schedule.AlarmAccess
 import com.jover.alarm.core.alarm.AlarmState
 import com.jover.alarm.core.designsystem.*
 import java.time.Instant
@@ -30,6 +30,7 @@ fun AlarmsScreen(
     fullScreen: Boolean,
     onAction: () -> Unit,
     onSettings: () -> Unit,
+    onMoveLater: (Long) -> Unit,
     onDemo: (() -> Unit)? = null,
 ) {
     if (state is AlarmState.Ringing) {
@@ -64,6 +65,13 @@ fun AlarmsScreen(
                     stringResource(if (scheduled == null) R.string.schedule_test else R.string.alarm_cancel),
                     onClick = onAction,
                 )
+                if (state is AlarmState.Scheduled) {
+                    JoverButton(
+                        stringResource(R.string.alarm_move_later),
+                        onClick = { onMoveLater(state.at) },
+                        secondary = true,
+                    )
+                }
                 val warning = when {
                     access == AlarmAccess.NotificationsDisabled -> R.string.notification_warning
                     access == AlarmAccess.ExactAlarmsDisabled -> R.string.exact_warning
@@ -102,5 +110,5 @@ fun RingingScreen(at: Long, onStop: () -> Unit) {
 @Preview
 @Composable
 private fun AlarmsPreview() {
-    JoverTheme { AlarmsScreen("JoverAlarm", AlarmState.Idle, AlarmAccess.Ready, true, {}, {}) }
+    JoverTheme { AlarmsScreen("JoverAlarm", AlarmState.Idle, AlarmAccess.Ready, true, {}, {}, {}) }
 }
