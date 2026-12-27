@@ -11,9 +11,14 @@ android {
         applicationId = "com.jover.alarm"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 5
-        versionName = "0.5.0"
+        versionCode = 6
+        versionName = "0.6.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    // Keep emulator tests that require an empty database separate from personal alarms.
+    if (providers.gradleProperty("isolatedTests").isPresent) {
+        buildTypes.getByName("debug").applicationIdSuffix = ".uitest"
     }
 
     buildFeatures { compose = true }

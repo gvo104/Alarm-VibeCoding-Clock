@@ -36,6 +36,37 @@ class AlarmRepositoryTest {
         context, scheduler, file, Clock.fixed(now, UTC), { UTC },
     )
 
+    @Test fun delayedRepeatSurvivesReopen() = runBlocking {
+        val original = seven.copy(settings = RingSettings(minutes = 3, limit = 1, auto = 1))
+        open(sunday).use { it.save(original) }
+        open(sunday.plusSeconds(3600)).use { repo ->
+            val first = repo.consumePlan(scheduled.single())!!
+            assertEquals(AlarmAccess.Ready, repo.repeat(first, true))
+        }
+        open(sunday.plusSeconds(3780)).use { repo ->
+            val plan = repo.find(original.id)!!
+            assertEquals(original, plan.alarm)
+            assertEquals(sunday.plusSeconds(3780), plan.nextAt)
+            assertFalse(plan.repeats.canSnooze(original.settings))
+            assertEquals(plan, repo.consumePlan(plan.event!!))
+            assertEquals(AlarmAccess.Ready, repo.repeat(plan, false))
+            assertEquals(RepeatCount(1, 1), repo.find(original.id)!!.repeats)
+        }
+    }
+
+    @Test fun upgradeFromFirstSchema() = runBlocking {
+        context.openOrCreateDatabase(file, 0, null).use {
+            it.execSQL("CREATE TABLE alarms (id TEXT NOT NULL PRIMARY KEY, label TEXT NOT NULL, millisOfDay INTEGER NOT NULL, weekdays INTEGER NOT NULL, enabled INTEGER NOT NULL, nextAt INTEGER)")
+            it.execSQL("INSERT INTO alarms VALUES ('old','Early',25200000,0,1,${sunday.plusSeconds(3600).toEpochMilli()})")
+            it.version = 1
+        }
+        open(sunday).use {
+            val plan = it.find("old")!!
+            assertEquals(RingSettings(), plan.alarm.settings)
+            assertEquals(sunday.plusSeconds(3600), plan.nextAt)
+        }
+    }
+
     @After fun cleanup() {
         context.deleteDatabase(file)
     }

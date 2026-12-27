@@ -36,7 +36,7 @@ class AlarmRepository private constructor(
 
     suspend fun save(alarm: Alarm): AlarmAccess = change {
         val old = find(alarm.id)
-        val updated = if (old != null && old.alarm.copy(label = alarm.label) == alarm) {
+        val updated = if (old != null && old.alarm.copy(label = alarm.label, settings = alarm.settings) == alarm) {
             old.copy(alarm = alarm)
         } else {
             alarm.planAfter(clock.instant(), zone())
@@ -64,12 +64,25 @@ class AlarmRepository private constructor(
         old.event?.let(scheduler::cancel)
     }
 
-    suspend fun consumeAlarm(event: AlarmEvent): Alarm? = change {
+    suspend fun consumeAlarm(event: AlarmEvent): Alarm? = consumePlan(event)?.alarm
+
+    suspend fun repeat(plan: AlarmPlan, byUser: Boolean): AlarmAccess? = change {
+        val s = plan.alarm.settings
+        val counts = plan.repeats.advance(s, byUser) ?: return@change null
+        val old = find(plan.alarm.id) ?: return@change null
+        if (old.alarm.copy(enabled = true) != plan.alarm) return@change null
+        val next = clock.instant().plusSeconds(s.minutes * 60L)
+        // A scheduled occurrence has priority over a later repeat.
+        if (old.nextAt != null && old.nextAt <= next) return@change null
+        replace(old, AlarmPlan(plan.alarm, next, counts))
+    }
+
+    suspend fun consumePlan(event: AlarmEvent): AlarmPlan? = change {
         val current = find(event.id) ?: return@change null
         val now = clock.instant()
         if (current.event != event || now.toEpochMilli() < event.at) return@change null
         replace(current, current.afterDelivery(now, zone()))
-        current.alarm.takeUnless { expired(event, now) }
+        current.takeUnless { expired(event, now) }
     }
 
     // Do not advance an event that Android may already be delivering on a cold start.

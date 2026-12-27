@@ -1,5 +1,6 @@
 package com.jover.alarm.core.alarm
 
+import com.jover.alarm.core.schedule.AlarmPlan
 import android.app.Activity
 import android.app.Application
 import android.app.NotificationChannel
@@ -23,7 +24,9 @@ interface AlarmOwner {
 sealed interface AlarmState {
     data object Idle : AlarmState
     data class Scheduled(val at: Long) : AlarmState
-    data class Ringing(val at: Long, val title: String) : AlarmState
+    data class Ringing(val at: Long, val title: String, val plan: AlarmPlan) : AlarmState {
+        val canSnooze get() = plan.alarm.id != AlarmEngine.PROBE && plan.repeats.canSnooze(plan.alarm.settings)
+    }
 }
 
 class AlarmEngine(
@@ -74,11 +77,19 @@ class AlarmEngine(
         if (ringing.value?.at == at) app.stopService(Intent(app, AlarmService::class.java))
     }
 
+    fun snooze(at: Long) {
+        val current = ringing.value ?: return
+        if (at == current.at && current.canSnooze) {
+            app.startService(AlarmService.snooze(app, current.plan.event!!))
+        }
+    }
+
     internal suspend fun begin(event: AlarmEvent): AlarmState.Ringing? = probeEdits.withLock {
-        val alarm = repository.consumeAlarm(event) ?: return null
+        val plan = repository.consumePlan(event) ?: return null
+        val alarm = plan.alarm
         val title = if (alarm.id == PROBE) app.getString(R.string.alarm_notification)
         else alarm.label.ifBlank { app.getString(R.string.alarm_default) }
-        AlarmState.Ringing(event.at, title).also { ringing.value = it }
+        AlarmState.Ringing(event.at, title, plan).also { ringing.value = it }
     }
 
     internal fun finish(at: Long) {
@@ -89,6 +100,5 @@ class AlarmEngine(
         internal const val CHANNEL = "alarms"
         const val PROBE = "probe"
         private const val TEST_DELAY_MS = 120_000L
-        internal const val RING_DURATION_MS = 120_000L
     }
 }

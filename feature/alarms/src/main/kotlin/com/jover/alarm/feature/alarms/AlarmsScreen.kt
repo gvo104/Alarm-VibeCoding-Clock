@@ -42,7 +42,25 @@ fun AlarmsScreen(
     val zone = ZoneId.systemDefault()
     val next = state.next
     val empty = state.alarms.isEmpty() && state.probe == null
-    Surface(Modifier.fillMaxSize(), color = colors.background) {
+    val messages = remember { SnackbarHostState() }
+    var pending by remember { mutableStateOf<Alarm?>(null) }
+    var previous by remember { mutableStateOf<Alarm?>(null) }
+    val currentAction by rememberUpdatedState(onAction)
+    val expected = pending
+    val saved = state.alarms.find { it.alarm.id == expected?.id }
+    LaunchedEffect(expected, saved, state.access, editing) {
+        if (expected == null || editing != null || state.access != AlarmAccess.Ready) return@LaunchedEffect
+        val at = saved?.nextAt ?: return@LaunchedEffect
+        if (saved.alarm != expected && (previous?.enabled != false || saved.alarm.copy(date = null) != expected.copy(date = null))) return@LaunchedEffect
+        val time = at.atZone(zone).toLocalTime().withSecond(0).withNano(0)
+        val answer = messages.showSnackbar("$time · ${nextDetail(state.now, at, zone)}", "Отменить",
+            duration = SnackbarDuration.Short)
+        pending = null
+        if (answer == SnackbarResult.ActionPerformed) {
+            currentAction(previous?.let { HomeAction.Save(it) } ?: HomeAction.Delete(expected.id))
+        }
+    }
+    if (editing == null) Surface(Modifier.fillMaxSize(), color = colors.background) {
         BoxWithConstraints(Modifier.safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
             val emptyHeight = (maxHeight - 114.dp).coerceAtLeast(0.dp) * .72f
             Column(Modifier.widthIn(max = JoverLayout.maxWidth).fillMaxSize()) {
@@ -103,16 +121,32 @@ fun AlarmsScreen(
                         Surface(shape = RoundedCornerShape(top, top, bottom, bottom)) {
                             AlarmRow(
                                 time = alarm.time,
-                                days = alarm.days.summary(),
+                                days = when {
+                                    plan.repeats.manual + plan.repeats.automatic > 0 ->
+                                        "Повтор в ${plan.nextAt?.atZone(zone)?.format(DateTimeFormatter.ofPattern("HH:mm"))}"
+                                    alarm.date != null -> alarm.date!!.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.forLanguageTag("ru")))
+                                    else -> alarm.days.summary()
+                                },
                                 name = alarm.label,
                                 checked = alarm.enabled,
-                                onCheckedChange = { onAction(HomeAction.Toggle(alarm.id, it)) },
+                                onCheckedChange = {
+                                    if (it && !alarm.settings.audible) editing = alarm.id
+                                    else {
+                                        previous = alarm
+                                        pending = if (it) alarm.copy(enabled = true) else null
+                                        onAction(HomeAction.Toggle(alarm.id, it))
+                                    }
+                                },
                                 onClick = { editing = alarm.id },
                                 divider = index != 0,
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = JoverLayout.inset),
                             )
                         }
                     }
+                }
+                SnackbarHost(messages) { data ->
+                    Snackbar(data, containerColor = colors.surfaceVariant,
+                        contentColor = colors.onSurface, actionColor = colors.secondary)
                 }
                 AddButton(
                     "Добавить будильник",
@@ -124,7 +158,8 @@ fun AlarmsScreen(
     }
 
     editing?.let { id ->
-        val alarm = if (id.isEmpty()) remember { Alarm(LocalTime.of(7, 0)) }
+        LaunchedEffect(id) { pending = null }
+        val alarm = if (id.isEmpty()) rememberSaveable { Alarm(LocalTime.now().plusHours(1).withMinute(0).withSecond(0).withNano(0)) }
             else state.alarms.find { it.alarm.id == id }?.alarm ?: return@let
         AlarmEditor(
             title = if (id.isEmpty()) "Новый будильник" else "Будильник",
@@ -132,6 +167,8 @@ fun AlarmsScreen(
             onClose = { editing = null },
             onSave = {
                 editing = null
+                previous = alarm.takeIf { id.isNotEmpty() }
+                pending = it.takeIf { it.enabled }
                 onAction(HomeAction.Save(it))
             },
             onDelete = if (id.isEmpty()) null else ({
@@ -246,10 +283,11 @@ private fun ProbeCard(event: AlarmEvent, onAction: (HomeAction) -> Unit) {
 }
 
 @Composable
-fun RingingScreen(ringing: AlarmState.Ringing, onStop: () -> Unit) {
+fun RingingScreen(ringing: AlarmState.Ringing, onSnooze: () -> Unit, onStop: () -> Unit) {
     val time = Instant.ofEpochMilli(ringing.at).atZone(ZoneId.systemDefault()).toLocalTime()
     RingingLayout(title = ringing.title, time = time) {
-        JoverButton(stringResource(R.string.alarm_stop), onClick = onStop)
+        if (ringing.canSnooze) JoverButton("Отложить на ${ringing.plan.alarm.settings.minutes} мин", onSnooze)
+        JoverButton(stringResource(R.string.alarm_stop), onClick = onStop, secondary = ringing.canSnooze)
     }
 }
 

@@ -55,7 +55,7 @@ class MainActivity : ComponentActivity() {
                 val state by alarms.state.collectAsStateWithLifecycle()
                 val ringing = state as? AlarmState.Ringing
                 if (ringing != null) {
-                    RingingScreen(ringing) { alarms.stop(ringing.at) }
+                    RingingScreen(ringing, { alarms.snooze(ringing.at) }) { alarms.stop(ringing.at) }
                 } else {
                     home?.let {
                         AlarmsScreen(

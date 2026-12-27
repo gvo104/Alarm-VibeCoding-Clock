@@ -3,6 +3,7 @@ package com.jover.alarm.core.schedule
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalTime
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
 
@@ -12,8 +13,11 @@ data class Alarm(
     val label: String = "",
     val enabled: Boolean = true,
     val id: String = UUID.randomUUID().toString(),
-) {
+    val date: LocalDate? = null,
+    val settings: RingSettings = RingSettings(),
+) : java.io.Serializable {
     init {
+        require(days.isEmpty() || date == null)
         require(id.isNotBlank())
         require(time.nano % 1_000_000 == 0) { "AlarmManager uses millisecond precision" }
     }
@@ -22,7 +26,7 @@ data class Alarm(
 data class AlarmEvent(val id: String, val at: Long)
 
 // A one-shot keeps its original instant until an explicit edit or reactivation.
-data class AlarmPlan(val alarm: Alarm, val nextAt: Instant?) {
+data class AlarmPlan(val alarm: Alarm, val nextAt: Instant?, val repeats: RepeatCount = RepeatCount()) {
     init { require(alarm.enabled == (nextAt != null)) }
     val event get() = nextAt?.let { AlarmEvent(alarm.id, it.toEpochMilli()) }
 }
@@ -31,14 +35,15 @@ data class AlarmPlan(val alarm: Alarm, val nextAt: Instant?) {
 fun Alarm.planAfter(now: Instant, zone: ZoneId): AlarmPlan {
     if (!enabled) return AlarmPlan(this, null)
     val today = now.atZone(zone).toLocalDate()
+    val start = date?.takeIf { it >= today } ?: today
     for (offset in 0L..7L) {
-        val date = today.plusDays(offset)
+        val date = start.plusDays(offset)
         if (days.isNotEmpty() && date.dayOfWeek !in days) continue
         val local = date.atTime(time)
         val transition = zone.rules.getTransition(local)
         // Use the first valid minute in a gap, and only the earlier offset in an overlap.
         val at = if (transition?.isGap == true) transition.instant else local.atZone(zone).toInstant()
-        if (at > now) return AlarmPlan(this, at)
+        if (at > now) return AlarmPlan(if (this.date == null) this else copy(date = date), at)
     }
     error("No future occurrence for $time on $days")
 }

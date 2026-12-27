@@ -1,22 +1,22 @@
 package com.jover.alarm.feature.alarms
 
+import android.content.res.Configuration
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.jover.alarm.core.designsystem.*
-import com.jover.alarm.core.schedule.Alarm
-import java.time.DayOfWeek
-import java.time.LocalTime
+import com.jover.alarm.core.schedule.*
+import java.time.*
+import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
 
@@ -30,6 +30,7 @@ fun Set<DayOfWeek>.summary(): String = when {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AlarmEditor(
     title: String,
@@ -39,60 +40,105 @@ fun AlarmEditor(
     onDelete: (() -> Unit)? = null,
     showLabel: Boolean = true,
 ) {
-    var hours by rememberSaveable { mutableStateOf(alarm.time.hour.toString().padStart(2, '0')) }
-    var minutes by rememberSaveable { mutableStateOf(alarm.time.minute.toString().padStart(2, '0')) }
-    var days by rememberSaveable { mutableStateOf(alarm.days.toList()) }
-    var label by rememberSaveable { mutableStateOf(alarm.label) }
+    var draft by rememberSaveable { mutableStateOf(alarm) }
+    var modal by rememberSaveable { mutableStateOf("") }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
-    val hour = hours.toIntOrNull()
-    val minute = minutes.toIntOrNull()
-
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(12.dp),
-            shape = MaterialTheme.shapes.large,
-        ) {
+    val close = { modal = "" }
+    val back = { if (draft != alarm) modal = "discard" else onClose() }
+    BackHandler(onBack = back)
+    val zone = ZoneId.systemDefault()
+    var now by remember { mutableStateOf(Instant.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = Instant.now()
+            kotlinx.coroutines.delay(60_000 - now.toEpochMilli() % 60_000)
+        }
+    }
+    val next = draft.copy(enabled = true).planAfter(now, zone).nextAt!!
+    val date = next.atZone(zone).toLocalDate()
+    val expired = draft.enabled && draft.date != null && date != draft.date
+    val error = when {
+        expired -> "Выберите будущую дату или время"
+        draft.enabled && !draft.settings.audible -> "Выберите мелодию или включите вибрацию"
+        else -> null
+    }
+    val colors = MaterialTheme.colorScheme
+    Surface(Modifier.fillMaxSize(), color = colors.background) {
+        Column(Modifier.safeDrawingPadding().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(Modifier.widthIn(max = JoverLayout.maxWidth).fillMaxWidth().padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                TextButton(onClick = back) { Text("Отмена", color = colors.onSurfaceVariant) }
+            }
             Column(
-                Modifier.verticalScroll(rememberScrollState()).padding(vertical = 18.dp, horizontal = 12.dp),
+                Modifier.weight(1f).widthIn(max = JoverLayout.maxWidth).fillMaxWidth()
+                    .verticalScroll(rememberScrollState()).padding(horizontal = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(title, style = MaterialTheme.typography.titleLarge)
-                Row(
-                    Modifier.widthIn(max = 290.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    NumberField("Часы", hours, Modifier.weight(1f)) { hours = it }
-                    Text(":", style = MaterialTheme.typography.titleLarge)
-                    NumberField("Минуты", minutes, Modifier.weight(1f)) { minutes = it }
-                }
-                if (showLabel) {
-                    OutlinedTextField(
-                        value = label,
-                        onValueChange = { label = it },
-                        label = { Text("Подпись") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                    )
-                }
-                Text(days.toSet().summary(), style = MaterialTheme.typography.bodyLarge)
-                WeekdayPicker(days.toSet(), onSelectionChange = { days = it.toList() })
-                if (hour != null && hour in 0..23 && minute != null && minute in 0..59) {
-                    JoverButton("Сохранить", onClick = {
-                        onSave(alarm.copy(time = LocalTime.of(hour, minute), days = days.toSet(), label = label.trim()))
-                    })
-                } else {
-                    Text("Введите время от 00:00 до 23:59")
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally)) {
-                    TextButton(onClick = onClose) { Text("Отмена", color = MaterialTheme.colorScheme.onSurface) }
-                    if (onDelete != null) {
-                        TextButton(onClick = { confirmDelete = true }) { Text("Удалить") }
+                TimeWheels(draft.time) { draft = draft.copy(time = it) }
+                Text(when {
+                    !draft.enabled -> "Выключен"
+                    expired -> "Время уже прошло"
+                    else -> nextDetail(now, next, zone)
+                }, color = colors.onSurfaceVariant)
+                WeekdayPicker(draft.days, { draft = draft.copy(days = it, date = null) })
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+                    val days = DayOfWeek.entries
+                    for ((name, group) in listOf("Будни" to days.take(5), "Выходные" to days.takeLast(2), "Каждый день" to days)) {
+                        val checked = draft.days == group.toSet()
+                        Surface(onClick = {
+                            draft = draft.copy(date = null, days = if (checked) emptySet() else group.toSet())
+                        }, shape = MaterialTheme.shapes.large,
+                            color = if (checked) colors.secondary else colors.surface) {
+                            Text(name, Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                                color = if (checked) colors.onSecondary else colors.onSurface,
+                                style = MaterialTheme.typography.bodyMedium)
+                        }
                     }
                 }
+                if (showLabel) {
+                    if (draft.days.isEmpty()) {
+                        val format = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.forLanguageTag("ru"))
+                        Surface(shape = MaterialTheme.shapes.large) {
+                            SettingRow("Один раз", (draft.date ?: date).format(format)) { modal = "date" }
+                        }
+                    }
+                    OutlinedTextField(draft.label, { draft = draft.copy(label = it) },
+                        Modifier.fillMaxWidth(), singleLine = true, label = { Text("Подпись") })
+                    ToggleRow("Включён", draft.enabled) { draft = draft.copy(enabled = it) }
+                    RingEditor(draft.settings) { draft = draft.copy(settings = it) }
+                    if (onDelete != null) TextButton(onClick = { confirmDelete = true }) { Text("Удалить") }
+                }
+            }
+            if (error == null) JoverButton("Сохранить", {
+                onSave(draft.copy(label = draft.label.trim()))
+            }, Modifier.widthIn(max = JoverLayout.maxWidth).padding(12.dp))
+            else Text(error, Modifier.padding(14.dp), color = colors.primary)
+        }
+    }
+    when (modal) {
+        "date" -> RussianCalendar {
+            val picker = rememberDatePickerState(initialSelectedDateMillis = (draft.date ?: date).toEpochDay() * 86400000L)
+            DatePickerDialog(onDismissRequest = close, confirmButton = {
+                TextButton(onClick = {
+                    picker.selectedDateMillis?.let {
+                        draft = draft.copy(date = LocalDate.ofEpochDay(it / 86400000L), days = emptySet())
+                        close()
+                    }
+                }) { Text("Выбрать") }
+            }, dismissButton = { TextButton(onClick = close) { Text("Отмена") } }) {
+                DatePicker(picker, showModeToggle = false, title = null, headline = {
+                    val chosen = picker.selectedDateMillis?.let { LocalDate.ofEpochDay(it / 86400000L) }
+                    val format = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.forLanguageTag("ru"))
+                    Text(chosen?.format(format) ?: "Выберите дату",
+                        Modifier.padding(20.dp), style = MaterialTheme.typography.titleLarge)
+                })
             }
         }
+        "discard" -> AlertDialog(onDismissRequest = close, title = { Text("Отменить изменения?") },
+            confirmButton = { TextButton(onClick = onClose) { Text("Выйти без сохранения") } },
+            dismissButton = { TextButton(onClick = close) { Text("Назад") } })
     }
     if (confirmDelete && onDelete != null) {
         AlertDialog(
@@ -111,14 +157,15 @@ fun AlarmEditor(
 }
 
 @Composable
-private fun NumberField(label: String, value: String, modifier: Modifier, onChange: (String) -> Unit) {
-    OutlinedTextField(
-        value = value,
-        modifier = modifier,
-        onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) onChange(it) },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        textStyle = MaterialTheme.typography.titleLarge,
-        label = { Text(label) },
-        singleLine = true,
+private fun RussianCalendar(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val current = LocalConfiguration.current
+    val localized = remember(context, current) {
+        context.createConfigurationContext(Configuration(current).apply { setLocale(Locale.forLanguageTag("ru-RU")) })
+    }
+    CompositionLocalProvider(
+        LocalContext provides localized,
+        LocalConfiguration provides localized.resources.configuration,
+        content = content,
     )
 }

@@ -38,20 +38,64 @@ class HomeTest {
         try {
             waitFor(hasContentDescription("Добавить будильник"))
             compose.onNodeWithContentDescription("Добавить будильник").performClick()
-            compose.onNodeWithText("Часы").performTextReplacement(time.hour.toString())
-            compose.onNodeWithText("Минуты").performTextReplacement(time.minute.toString())
+            compose.onNodeWithTag("time").performClick()
+            compose.onNodeWithText("ЧЧММ").performTextReplacement(time.toString().replace(":", ""))
+            compose.onNode(hasText(time.toString()) and hasClickAction()).performClick()
             compose.onNodeWithText("Подпись").performTextReplacement(label)
             compose.onNodeWithContentDescription("понедельник").performClick()
-            compose.onNodeWithText("Сохранить").performScrollTo().performClick()
+            compose.onNodeWithText("Сохранить").performClick()
             waitFor(switch)
             compose.onNode(switch).assertIsOn()
             compose.onNodeWithText(time.toString()).performClick()
             compose.onNodeWithContentDescription("понедельник").assertIsOn().performClick()
-            compose.onNodeWithText("Сохранить").performScrollTo().performClick()
+            compose.onNodeWithText("Сохранить").performClick()
             waitFor(hasText("Один раз · $label"))
             compose.onNodeWithText(time.toString()).performClick()
             compose.onNodeWithText("Удалить").performScrollTo().performClick()
             compose.onNodeWithText("Удалить будильник").performClick()
+            waitFor(hasText("Будильников пока нет"))
+        } finally {
+            runBlocking {
+                repo.plans.first().filter { it.alarm.label == label }.forEach { repo.delete(it.alarm.id) }
+            }
+        }
+    }
+
+    @Test fun editorGuardsSilentAlarmAndAllowsUndo() {
+        val app = compose.activity.application
+        val repo = (app as AlarmOwner).alarms.repository
+        InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(
+            app.packageName, Manifest.permission.POST_NOTIFICATIONS,
+        )
+        val label = "Проверка отмены"
+        try {
+            waitFor(hasContentDescription("Добавить будильник"))
+            compose.onNodeWithContentDescription("Добавить будильник").performClick()
+            compose.onNodeWithText("Будни").performClick()
+            compose.onNodeWithContentDescription("понедельник").assertIsOn()
+            compose.onNodeWithText("Будни").performClick()
+            compose.onNodeWithText("Один раз").assertExists()
+            compose.onNodeWithText("Подпись").performTextReplacement(label)
+            compose.onNodeWithText("Мелодия").performScrollTo().performClick()
+            compose.onNodeWithText("Без звука").performClick()
+            compose.onNodeWithText("Вибрация").performScrollTo().performClick()
+            compose.onNodeWithText("Выключена").performClick()
+            compose.onNodeWithText("Сохранить").assertDoesNotExist()
+            compose.onNodeWithText("Вибрация").performScrollTo().performClick()
+            compose.onNodeWithText("Двойная").performClick()
+            compose.onNodeWithText("Длительность").performScrollTo().performClick()
+            compose.onNodeWithText("15 с").performClick()
+            compose.onNodeWithText("Сохранить").performClick()
+            val saved = runBlocking {
+                kotlinx.coroutines.withTimeout(5000) {
+                    repo.plans.first { plans -> plans.any { it.alarm.label == label } }
+                        .single { it.alarm.label == label }
+                }
+            }
+            compose.waitForIdle()
+            assertEquals(15, saved.alarm.settings.seconds)
+            assertEquals(Vibration.DOUBLE, saved.alarm.settings.vibration)
+            compose.onNodeWithText("Отменить").performClick()
             waitFor(hasText("Будильников пока нет"))
         } finally {
             runBlocking {
@@ -85,7 +129,7 @@ class HomeTest {
             compose.onNode(toggle).assertIsOff()
             compose.onNodeWithContentDescription(second.time.toString()).performClick()
             compose.onNodeWithText("Второй").assertExists()
-            compose.onNodeWithText("Отмена").performScrollTo().performClick()
+            compose.onNodeWithText("Отмена").performClick()
             compose.onNodeWithContentDescription("${second.time} · Второй").performClick()
             waitFor(hasText("Нет активных будильников"))
             compose.onNodeWithText("Без группы").assertIsDisplayed()
