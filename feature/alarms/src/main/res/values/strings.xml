@@ -1,4 +1,13 @@
 <resources>
     <string name="next_alarm">Ближайший звонок</string>
     <string name="empty_alarms">Будильников пока нет</string>
+    <string name="schedule_test">Звонок через 2 минуты</string>
+    <string name="alarm_test">Пробный звонок</string>
+    <string name="alarm_cancel">Отменить звонок</string>
+    <string name="alarm_stop">Остановить</string>
+    <string name="alarm_hint">Сработает один раз. Звук и вибрация отключатся через 2 минуты.</string>
+    <string name="notification_warning">Звонок не назначен. Включите уведомления и канал «Звонки будильника», чтобы остановить сигнал с экрана блокировки.</string>
+    <string name="exact_warning">Звонок не назначен. Приложению недоступны точные сигналы.</string>
+    <string name="fullscreen_warning">Полноэкранный показ отключён. Остановить звонок можно в уведомлении.</string>
+    <string name="settings">Открыть настройки</string>
 </resources>

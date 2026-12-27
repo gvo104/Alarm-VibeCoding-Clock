@@ -8,8 +8,12 @@ composeBom = "2026.06.01"
 activity = "1.13.1"
 testRunner = "1.7.0"
 espresso = "3.7.0"
+coroutines = "1.9.0"
+lifecycle = "2.9.4"
 
 [libraries]
+kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+androidx-lifecycle-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "testRunner" }
 androidx-espresso-core = { module = "androidx.test.espresso:espresso-core", version.ref = "espresso" }
