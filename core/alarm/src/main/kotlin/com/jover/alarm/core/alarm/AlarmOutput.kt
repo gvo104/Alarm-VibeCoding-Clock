@@ -11,7 +11,9 @@ import android.os.VibrationEffect
 import android.os.VibratorManager
 import android.util.Log
 
-internal class AlarmOutput(private val context: Context) {
+import com.jover.alarm.core.schedule.*
+
+class AlarmOutput(private val context: Context) {
     private val vibrator = context.getSystemService(VibratorManager::class.java).defaultVibrator
     private val audio = context.getSystemService(AudioManager::class.java)
     private val attributes = AudioAttributes.Builder()
@@ -23,32 +25,63 @@ internal class AlarmOutput(private val context: Context) {
         .build()
     private var tone: Ringtone? = null
 
-    fun start() {
-        // Keep vibration independent of the selected system ringtone.
-        vibrator.vibrate(
-            VibrationEffect.createWaveform(longArrayOf(0, 500, 300, 500, 900), 0),
-            VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM),
-        )
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var vibrating = false
+
+    fun start(settings: RingSettings, preview: Boolean = false) {
+        stop()
+        if (settings.vibration != Vibration.OFF) {
+            vibrating = true
+            vibrator.vibrate(
+                VibrationEffect.createWaveform(settings.vibration.pattern, if (preview) -1 else 0),
+                VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM),
+            )
+        }
+        if (settings.tone == "silent") return
         if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             Log.w(TAG, "Alarm audio focus denied")
             return
         }
-        try {
-            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-            tone = RingtoneManager.getRingtone(context, uri)
-            tone?.apply {
-                audioAttributes = attributes
-                isLooping = true
-                play()
-            } ?: Log.w(TAG, "No system alarm tone available")
-        } catch (error: RuntimeException) {
-            Log.e(TAG, "Cannot play the system alarm tone", error)
+        val fallback = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+        val selected = if (settings.tone == "default") fallback else android.net.Uri.parse(settings.tone)
+        val ramp = if (preview) 0L else settings.rampMillis
+        val initial = if (ramp == 0L) 1f else settings.startPercent / 100f
+        for (uri in listOf(selected, fallback, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)).distinct()) {
+            try {
+                val player = RingtoneManager.getRingtone(context, uri) ?: continue
+                tone = player
+                player.audioAttributes = attributes
+                player.isLooping = !preview
+                player.volume = initial
+                player.play()
+                if (!player.isPlaying) {
+                    player.stop()
+                    continue
+                }
+                if (ramp > 0) {
+                    val start = android.os.SystemClock.elapsedRealtime()
+                    fun step() {
+                        val fraction = ((android.os.SystemClock.elapsedRealtime() - start).toFloat() / ramp).coerceAtMost(1f)
+                        player.volume = initial + (1f - initial) * fraction
+                        if (fraction < 1f) handler.postDelayed({ step() }, 100)
+                    }
+                    step()
+                }
+                if (preview) handler.postDelayed({ stop() }, 8000)
+                return
+            } catch (error: RuntimeException) {
+                Log.w(TAG, "Cannot play selected alarm", error)
+                tone?.stop()
+            }
         }
     }
 
     fun stop() {
-        vibrator.cancel()
+        handler.removeCallbacksAndMessages(null)
+        if (vibrating) vibrator.cancel()
+        vibrating = false
         tone?.stop()
+        tone = null
         audio.abandonAudioFocusRequest(focus)
     }
 

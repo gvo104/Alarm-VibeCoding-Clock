@@ -246,10 +246,11 @@ private fun ProbeCard(event: AlarmEvent, onAction: (HomeAction) -> Unit) {
 }
 
 @Composable
-fun RingingScreen(ringing: AlarmState.Ringing, onStop: () -> Unit) {
+fun RingingScreen(ringing: AlarmState.Ringing, onSnooze: () -> Unit, onStop: () -> Unit) {
     val time = Instant.ofEpochMilli(ringing.at).atZone(ZoneId.systemDefault()).toLocalTime()
     RingingLayout(title = ringing.title, time = time) {
-        JoverButton(stringResource(R.string.alarm_stop), onClick = onStop)
+        if (ringing.canSnooze) JoverButton("Отложить на ${ringing.plan.alarm.settings.minutes} мин", onSnooze)
+        JoverButton(stringResource(R.string.alarm_stop), onClick = onStop, secondary = ringing.canSnooze)
     }
 }
 
