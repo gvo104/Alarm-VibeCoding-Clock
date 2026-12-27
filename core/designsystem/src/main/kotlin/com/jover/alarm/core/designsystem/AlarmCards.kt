@@ -105,12 +105,14 @@ fun AlarmRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     paused: Boolean = false,
+    name: String = "",
+    divider: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
     val label = rowFormat.format(time)
     val color = if (checked && !paused) colors.onSurface else colors.outline
     Column(modifier) {
-        HorizontalDivider(thickness = .5.dp)
+        if (divider) HorizontalDivider(thickness = .5.dp)
         Row(verticalAlignment = Alignment.CenterVertically) {
             BoxWithConstraints(
                 Modifier.weight(1f).clickable(role = Role.Button, onClick = onClick)
@@ -121,10 +123,14 @@ fun AlarmRow(
                 val timeStyle = if (maxWidth < 100.dp * LocalDensity.current.fontScale) {
                     MaterialTheme.typography.titleLarge
                 } else MaterialTheme.typography.headlineMedium
-                if (stacked) {
+                if (stacked || name.isNotEmpty()) {
                     Column {
                         Text(label, style = timeStyle, color = color)
-                        Text(days, style = MaterialTheme.typography.bodyMedium, color = color)
+                        Text(
+                            if (name.isBlank()) days else "$days · $name",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (checked && !paused) colors.onSurfaceVariant else color,
+                        )
                     }
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -133,7 +139,7 @@ fun AlarmRow(
                     }
                 }
             }
-            JoverSwitch(label, checked, onCheckedChange)
+            JoverSwitch(if (name.isBlank()) label else "$label · $name", checked, onCheckedChange)
         }
     }
 }

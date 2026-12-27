@@ -1,19 +1,10 @@
 package com.jover.alarm
 
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.jover.alarm.core.designsystem.*
+import com.jover.alarm.core.schedule.Alarm
+import com.jover.alarm.feature.alarms.AlarmEditor
 import java.time.LocalTime
 
 @Composable
@@ -23,57 +14,13 @@ internal fun SampleEditor(
     onClose: () -> Unit,
     onSave: (SampleAlarm) -> Unit,
 ) {
-    val alarm = initial ?: SampleAlarm(LocalTime.of(7, 30))
-    var hours by rememberSaveable { mutableStateOf(alarm.time.hour.toString().padStart(2, '0')) }
-    var minutes by rememberSaveable { mutableStateOf(alarm.time.minute.toString().padStart(2, '0')) }
-    var days by remember { mutableStateOf(alarm.days) }
-    val hour = hours.toIntOrNull()
-    val minute = minutes.toIntOrNull()
-
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(12.dp),
-            shape = MaterialTheme.shapes.large,
-        ) {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()).padding(vertical = 18.dp, horizontal = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Text("Демо · $group", style = MaterialTheme.typography.titleLarge)
-                Row(
-                    Modifier.widthIn(max = 290.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    NumberField("Часы", hours, Modifier.weight(1f)) { hours = it }
-                    Text(":", style = MaterialTheme.typography.titleLarge)
-                    NumberField("Минуты", minutes, Modifier.weight(1f)) { minutes = it }
-                }
-                WeekdayPicker(days, onSelectionChange = { days = it })
-                if (hour != null && hour in 0..23 && minute != null && minute in 0..59) {
-                    JoverButton("Сохранить", onClick = {
-                        onSave(alarm.copy(time = LocalTime.of(hour, minute), days = days))
-                    })
-                } else {
-                    Text("Введите время от 00:00 до 23:59")
-                }
-                TextButton(onClick = onClose) { Text("Отмена") }
-            }
-        }
-    }
-}
-
-@Composable
-private fun NumberField(label: String, value: String, modifier: Modifier, onChange: (String) -> Unit) {
-    OutlinedTextField(
-        value = value,
-        modifier = modifier,
-        onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) onChange(it) },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        textStyle = MaterialTheme.typography.titleLarge,
-        label = { Text(label) },
-        singleLine = true,
+    val sample = initial ?: SampleAlarm(LocalTime.of(7, 30))
+    AlarmEditor(
+        title = "Демо · $group",
+        alarm = remember { Alarm(sample.time, sample.days) },
+        onClose = onClose,
+        onSave = { onSave(sample.copy(time = it.time, days = it.days)) },
+        showLabel = false,
     )
 }
 
