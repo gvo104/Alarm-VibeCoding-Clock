@@ -1,5 +1,9 @@
 package com.jover.alarm.core.schedule
 
+import androidx.room.AutoMigration
+import androidx.room.TypeConverter
+import androidx.room.TypeConverters
+import org.json.JSONObject
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -20,6 +24,10 @@ internal data class AlarmRow(
     val weekdays: Int,
     val enabled: Boolean,
     val nextAt: Long?,
+    val day: Long?,
+    val settings: RingSettings?,
+    val manual: Int?,
+    val automatic: Int?,
 ) {
     fun plan() = AlarmPlan(
         alarm = Alarm(
@@ -28,7 +36,10 @@ internal data class AlarmRow(
             time = LocalTime.ofNanoOfDay(millisOfDay * 1_000_000L),
             days = DayOfWeek.entries.filterTo(mutableSetOf()) { weekdays and it.bit != 0 },
             enabled = enabled,
+            date = day?.let(java.time.LocalDate::ofEpochDay),
+            settings = settings ?: RingSettings(),
         ),
+        repeats = RepeatCount(manual ?: 0, automatic ?: 0),
         nextAt = nextAt?.let(Instant::ofEpochMilli),
     )
 }
@@ -38,6 +49,10 @@ private val DayOfWeek.bit get() = 1 shl (value - 1)
 
 internal fun AlarmPlan.row() = AlarmRow(
     id = alarm.id,
+    day = alarm.date?.toEpochDay(),
+    settings = alarm.settings,
+    manual = repeats.manual,
+    automatic = repeats.automatic,
     label = alarm.label,
     millisOfDay = (alarm.time.toNanoOfDay() / 1_000_000).toInt(),
     weekdays = alarm.days.fold(0) { bits, day -> bits or day.bit },
@@ -63,7 +78,27 @@ internal interface AlarmDao {
     suspend fun delete(id: String)
 }
 
-@Database(entities = [AlarmRow::class], version = 1)
+internal class SettingsConverter {
+    @TypeConverter
+    fun encode(s: RingSettings): String = with(s) {
+        JSONObject().put("tone", tone).put("name", toneName).put("vibration", vibration.name)
+            .put("seconds", seconds).put("fade", fade).put("start", startPercent)
+            .put("ramp", fadeSeconds).put("snooze", snooze).put("minutes", minutes)
+            .put("limit", limit).put("auto", auto).toString()
+    }
+
+    @TypeConverter
+    fun decode(value: String): RingSettings = with(JSONObject(value)) {
+        RingSettings(
+            getString("tone"), getString("name"), Vibration.valueOf(getString("vibration")),
+            getInt("seconds"), getBoolean("fade"), getInt("start"), getInt("ramp"),
+            getBoolean("snooze"), getInt("minutes"), getInt("limit"), getInt("auto"),
+        )
+    }
+}
+
+@TypeConverters(SettingsConverter::class)
+@Database(entities = [AlarmRow::class], version = 2, autoMigrations = [AutoMigration(from = 1, to = 2)])
 internal abstract class AlarmDatabase : RoomDatabase() {
     abstract fun alarms(): AlarmDao
 }
