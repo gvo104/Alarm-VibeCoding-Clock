@@ -45,6 +45,7 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK),
         )
+        val openDemo = demoAction()
         setContent {
             JoverTheme {
                 val state by alarms.state.collectAsStateWithLifecycle()
@@ -61,6 +62,7 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onSettings = ::openSettings,
+                    onDemo = openDemo,
                 )
             }
         }

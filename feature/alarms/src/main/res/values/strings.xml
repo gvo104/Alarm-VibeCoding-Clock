@@ -10,4 +10,6 @@
     <string name="exact_warning">Звонок не назначен. Приложению недоступны точные сигналы.</string>
     <string name="fullscreen_warning">Полноэкранный показ отключён. Остановить звонок можно в уведомлении.</string>
     <string name="settings">Открыть настройки</string>
+    <string name="demo">Демо интерфейса</string>
+    <string name="scheduled_detail">Пробный звонок в %1$s</string>
 </resources>
