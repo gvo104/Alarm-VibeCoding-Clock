@@ -12,7 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.platform.LocalFocusManager
 import com.jover.alarm.core.schedule.*
 
 internal data class Source(val label: String, val highlighted: Boolean = true, val click: (() -> Unit)? = null)
@@ -32,7 +32,11 @@ private fun RowScope.SettingName(name: String, source: Source?) {
 
 @Composable
 internal fun SettingRow(name: String, value: String, source: Source? = null, click: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = click).heightIn(min = 54.dp).padding(14.dp),
+    val focus = LocalFocusManager.current
+    Row(Modifier.fillMaxWidth().clickable {
+        focus.clearFocus()
+        click()
+    }.heightIn(min = 54.dp).padding(14.dp),
         verticalAlignment = Alignment.CenterVertically) {
         SettingName(name, source)
         Text("$value  ›", Modifier.widthIn(max = 164.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)

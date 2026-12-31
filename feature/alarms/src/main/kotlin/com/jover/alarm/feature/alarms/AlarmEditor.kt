@@ -5,8 +5,12 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -69,6 +73,7 @@ fun AlarmEditor(
         draft.enabled && !draft.settings.audible -> "Выберите мелодию или включите вибрацию"
         else -> null
     }
+    val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
     Surface(Modifier.fillMaxSize(), color = colors.background) {
         Column(Modifier.safeDrawingPadding().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -113,7 +118,9 @@ fun AlarmEditor(
                         }
                     }
                     OutlinedTextField(draft.label, { draft = draft.copy(label = it) },
-                        Modifier.fillMaxWidth(), singleLine = true, label = { Text("Подпись") })
+                        Modifier.fillMaxWidth(), singleLine = true, label = { Text("Подпись") },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }))
                     ToggleRow("Включён", draft.enabled) { draft = draft.copy(enabled = it) }
                     if (groups.isNotEmpty()) {
                         Membership(draft, groups, onDelete != null, { draft = it }, onSave)

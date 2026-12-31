@@ -3,8 +3,12 @@ package com.jover.alarm.feature.alarms
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -50,6 +54,7 @@ internal fun GroupEditor(
         invalid != null -> "В ${invalid.time} отключены и звук, и вибрация"
         else -> null
     }
+    val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
     Surface(Modifier.fillMaxSize(), color = colors.background) {
         Column(Modifier.safeDrawingPadding().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -62,7 +67,9 @@ internal fun GroupEditor(
                 .verticalScroll(rememberScrollState()).padding(horizontal = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(draft.name, { draft = draft.copy(name = it) }, Modifier.fillMaxWidth(),
-                    label = { Text("Название группы") }, singleLine = true)
+                    label = { Text("Название группы") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }))
                 ToggleRow("Группа включена", draft.enabled) { draft = draft.copy(enabled = it) }
                 if (draft.enabled && next != null && !state.blocked) {
                     val zone = ZoneId.systemDefault()
