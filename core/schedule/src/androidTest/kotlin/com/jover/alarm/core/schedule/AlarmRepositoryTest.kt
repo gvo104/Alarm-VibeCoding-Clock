@@ -116,6 +116,48 @@ class AlarmRepositoryTest {
         }
     }
 
+    @Test fun pauseCancelsSnoozeWithoutRevivingIt() = runBlocking {
+        val group = AlarmGroup("Работа")
+        val weekly = seven.copy(days = setOf(SUNDAY)).join(group)
+        open(sunday).use { repo ->
+            repo.saveGroup(GroupEdit(group))
+            repo.save(weekly)
+        }
+        open(sunday.plusSeconds(3600)).use { repo ->
+            val event = scheduled.single()
+            scheduled.remove(event)
+            val ring = repo.consumePlan(event)!!
+            repo.repeat(ring, true)
+            val snooze = scheduled.single()
+            assertEquals(sunday.plusSeconds(4200).toEpochMilli(), snooze.at)
+            repo.saveGroup(GroupEdit(group.copy(enabled = false)))
+            assertTrue(scheduled.isEmpty())
+            repo.saveGroup(GroupEdit(group))
+            assertEquals(sunday.plusSeconds(7 * 86400L + 3600).toEpochMilli(), scheduled.single().at)
+            assertFalse(repo.find(weekly.id)!!.isRepeat)
+        }
+    }
+
+    @Test fun upgradeFromSecondSchemaPreservesSettingsAndCounts() = runBlocking {
+        val at = sunday.plusSeconds(3600).toEpochMilli()
+        val settings = """{"tone":"default","name":"","vibration":"DOUBLE","seconds":30,"fade":false,
+            "start":20,"ramp":20,"snooze":true,"minutes":3,"limit":5,"auto":2}"""
+        context.openOrCreateDatabase(file, 0, null).use {
+            it.execSQL("CREATE TABLE alarms (id TEXT NOT NULL PRIMARY KEY, label TEXT NOT NULL, millisOfDay INTEGER NOT NULL, weekdays INTEGER NOT NULL, enabled INTEGER NOT NULL, nextAt INTEGER, day INTEGER, settings TEXT, manual INTEGER, automatic INTEGER)")
+            it.execSQL("INSERT INTO alarms VALUES ('old','Early',25200000,0,1,?,NULL,?,1,1)", arrayOf(at, settings))
+            it.version = 2
+        }
+        open(sunday).use {
+            val plan = it.find("old")!!
+            assertNull(plan.alarm.groupId)
+            assertEquals(RepeatCount(1, 1), plan.repeats)
+            assertEquals(Vibration.DOUBLE, plan.alarm.settings.vibration)
+            assertTrue(plan.alarm.settings.autoEnabled)
+            assertEquals(at, plan.event!!.at)
+            assertTrue(it.groups.first().isEmpty())
+        }
+    }
+
     @Test fun delayedRepeatSurvivesReopen() = runBlocking {
         val original = seven.copy(settings = RingSettings(minutes = 3, limit = 1, auto = 1))
         open(sunday).use { it.save(original) }

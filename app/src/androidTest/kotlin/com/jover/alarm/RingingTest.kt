@@ -19,6 +19,50 @@ import org.junit.Test
 class RingingTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    @Test fun cascadeDelivery() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("cascadeAudio") == "true")
+        val app = compose.activity.application
+        val engine = (app as AlarmOwner).alarms
+        val repo = engine.repository
+        val audio = app.getSystemService(AudioManager::class.java)
+        val volume = audio.getStreamVolume(AudioManager.STREAM_ALARM)
+        InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(
+            app.packageName, Manifest.permission.POST_NOTIFICATIONS,
+        )
+        val group = AlarmGroup("Каскад", settings = RingSettings(seconds = 6, fade = false),
+            cascade = true, firstSeconds = 5)
+        val start = ZonedDateTime.now().plusSeconds(10).withNano(0)
+        val alarms = List(3) { index ->
+            val at = start.plusSeconds(12L * index)
+            Alarm(at.toLocalTime(), label = "Проба ${index + 1}", date = at.toLocalDate()).join(group)
+        }
+        try {
+            runBlocking {
+                repo.saveGroup(GroupEdit(group))
+                alarms.forEach { assertEquals(AlarmAccess.Ready, repo.save(it)) }
+            }
+            for ((index, alarm) in alarms.withIndex()) {
+                compose.waitUntil(20000) { engine.state.value is AlarmState.Ringing }
+                val ring = engine.state.value as AlarmState.Ringing
+                assertEquals(alarm.id, ring.plan.alarm.id)
+                assertEquals(index, ring.plan.step!!.index)
+                assertEquals(20 + 40 * index, ring.plan.playback.startPercent)
+                assertEquals(index < 2, ring.plan.playback.fade)
+                compose.waitUntil(4000) {
+                    audio.activePlaybackConfigurations.any { it.audioAttributes.usage == android.media.AudioAttributes.USAGE_ALARM }
+                }
+                assertEquals(volume, audio.getStreamVolume(AudioManager.STREAM_ALARM))
+                compose.waitUntil(9000) { engine.state.value !is AlarmState.Ringing }
+            }
+        } finally {
+            (engine.state.value as? AlarmState.Ringing)?.let { engine.stop(it.at) }
+            runBlocking {
+                alarms.forEach { repo.delete(it.id) }
+                repo.deleteGroup(group.id)
+            }
+        }
+    }
+
     @Test fun realAlarmDelivery() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("audible") == "true")
         val app = compose.activity.application
