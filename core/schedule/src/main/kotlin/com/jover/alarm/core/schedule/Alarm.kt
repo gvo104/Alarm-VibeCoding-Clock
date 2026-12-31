@@ -15,6 +15,8 @@ data class Alarm(
     val id: String = UUID.randomUUID().toString(),
     val date: LocalDate? = null,
     val settings: RingSettings = RingSettings(),
+    val groupId: String? = null,
+    val personal: Set<Field> = emptySet(),
 ) : java.io.Serializable {
     init {
         require(days.isEmpty() || date == null)
@@ -26,8 +28,19 @@ data class Alarm(
 data class AlarmEvent(val id: String, val at: Long)
 
 // A one-shot keeps its original instant until an explicit edit or reactivation.
-data class AlarmPlan(val alarm: Alarm, val nextAt: Instant?, val repeats: RepeatCount = RepeatCount()) {
-    init { require(alarm.enabled == (nextAt != null)) }
+data class AlarmPlan(
+    val alarm: Alarm,
+    val nextAt: Instant?,
+    val repeats: RepeatCount = RepeatCount(),
+    val pausedAt: Instant? = null,
+    val step: CascadeStep? = null,
+) {
+    init {
+        require(alarm.enabled == (nextAt != null || pausedAt != null))
+        require(nextAt == null || pausedAt == null)
+    }
+    val isRepeat get() = repeats != RepeatCount()
+    val playback get() = step?.applyTo(alarm.settings) ?: alarm.settings
     val event get() = nextAt?.let { AlarmEvent(alarm.id, it.toEpochMilli()) }
 }
 

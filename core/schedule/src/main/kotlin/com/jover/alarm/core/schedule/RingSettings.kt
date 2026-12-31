@@ -21,6 +21,7 @@ data class RingSettings(
     val minutes: Int = 10,
     val limit: Int = 0, // Unlimited
     val auto: Int = 0,
+    val autoEnabled: Boolean = auto > 0,
 ) : java.io.Serializable {
     val audible get() = tone != "silent" || vibration != Vibration.OFF
     val rampMillis get() = when {
@@ -35,7 +36,7 @@ data class RepeatCount(val manual: Int = 0, val automatic: Int = 0) : java.io.Se
 
     fun advance(s: RingSettings, byUser: Boolean): RepeatCount? = when {
         byUser && canSnooze(s) -> copy(manual = manual + 1)
-        !byUser && s.seconds > 0 && automatic < s.auto -> copy(automatic = automatic + 1)
+        !byUser && s.seconds > 0 && s.autoEnabled && automatic < s.auto.coerceAtLeast(1) -> copy(automatic = automatic + 1)
         else -> null
     }
 }

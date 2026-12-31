@@ -36,6 +36,86 @@ class AlarmRepositoryTest {
         context, scheduler, file, Clock.fixed(now, UTC), { UTC },
     )
 
+    @Test fun groupPauseExceptionsCopyAndRemoval() = runBlocking {
+        val work = AlarmGroup("Работа")
+        val study = AlarmGroup("Учёба")
+        val first = seven.join(work)
+        val off = Alarm(LocalTime.of(7, 10), enabled = false)
+        val last = Alarm(LocalTime.of(7, 20)).join(work).copy(personal = setOf(Field.TONE))
+        open(sunday).use { repo ->
+            repo.save(off)
+            repo.saveGroup(GroupEdit(work, additions = setOf(off.id)))
+            repo.saveGroup(GroupEdit(study))
+            repo.save(first)
+            repo.save(last)
+            repo.saveGroup(GroupEdit(work.copy(enabled = false)))
+            assertTrue(scheduled.isEmpty())
+            assertTrue(repo.find(first.id)!!.alarm.enabled)
+            assertFalse(repo.find(off.id)!!.alarm.enabled)
+        }
+        open(sunday).use { repo ->
+            val newSettings = RingSettings(tone = "birds", seconds = 180)
+            repo.saveGroup(GroupEdit(work.copy(settings = newSettings)))
+            assertEquals(setOf(first.id, last.id), scheduled.map { it.id }.toSet())
+            assertEquals(newSettings, repo.find(first.id)!!.alarm.settings)
+            assertEquals(newSettings, repo.find(off.id)!!.alarm.settings)
+            val personal = repo.find(last.id)!!.alarm
+            assertEquals("default", personal.settings.tone)
+            assertEquals(180, personal.settings.seconds)
+            val copy = personal.independentCopy().join(study, keepOwn = true)
+            repo.save(copy)
+            assertFalse(repo.find(copy.id)!!.alarm.enabled)
+            assertEquals(study.id, repo.find(copy.id)!!.alarm.groupId)
+            repo.save(personal.copy(personal = emptySet()))
+            assertEquals(newSettings, repo.find(last.id)!!.alarm.settings)
+            repo.deleteGroup(work.id)
+            assertNull(repo.find(first.id)!!.alarm.groupId)
+            assertEquals(newSettings, repo.find(first.id)!!.alarm.settings)
+            assertEquals(personal.settings, repo.find(copy.id)!!.alarm.settings)
+        }
+    }
+
+    @Test fun pausedOneShotExpiresWhileWeeklyResumes() = runBlocking {
+        val group = AlarmGroup("Работа", enabled = false)
+        val weekly = Alarm(seven.time, setOf(SUNDAY)).join(group)
+        open(sunday).use { repo ->
+            repo.saveGroup(GroupEdit(group))
+            repo.save(seven.join(group))
+            repo.save(weekly)
+            assertTrue(scheduled.isEmpty())
+        }
+        open(sunday.plusSeconds(7200)).use { repo ->
+            repo.saveGroup(GroupEdit(group.copy(enabled = true)))
+            assertFalse(repo.find(seven.id)!!.alarm.enabled)
+            assertEquals(weekly.id, scheduled.single().id)
+        }
+    }
+
+    @Test fun frozenCascadeSurvivesReopenAndRepeat() = runBlocking {
+        val group = AlarmGroup("Аэропорт", cascade = true)
+        val first = seven.join(group)
+        val middle = Alarm(LocalTime.of(7, 20)).join(group)
+        val last = Alarm(LocalTime.of(7, 40)).join(group)
+        open(sunday).use { repo ->
+            repo.saveGroup(GroupEdit(group))
+            for (alarm in listOf(first, middle, last)) repo.save(alarm)
+        }
+        open(sunday.plusSeconds(3600)).use { repo ->
+            val ring = repo.consumePlan(repo.find(first.id)!!.event!!)!!
+            assertEquals(0, ring.step!!.index)
+            repo.repeat(ring, true)
+            assertEquals(ring.playback, repo.find(first.id)!!.playback)
+        }
+        open(sunday.plusSeconds(4800)).use { repo ->
+            val ring = repo.consumePlan(repo.find(middle.id)!!.event!!)!!
+            assertEquals(1, ring.step!!.index)
+            assertEquals(60, ring.playback.startPercent)
+            assertFalse(repo.find(last.id)!!.playback.fade)
+            repo.saveGroup(GroupEdit(group.copy(cascade = false)))
+            assertEquals(last.settings, repo.find(last.id)!!.playback)
+        }
+    }
+
     @Test fun delayedRepeatSurvivesReopen() = runBlocking {
         val original = seven.copy(settings = RingSettings(minutes = 3, limit = 1, auto = 1))
         open(sunday).use { it.save(original) }

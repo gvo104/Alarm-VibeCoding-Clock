@@ -28,6 +28,10 @@ internal data class AlarmRow(
     val settings: RingSettings?,
     val manual: Int?,
     val automatic: Int?,
+    val groupId: String?,
+    val personal: String?,
+    val pausedAt: Long?,
+    @androidx.room.Embedded(prefix = "step_") val step: CascadeStep?,
 ) {
     fun plan() = AlarmPlan(
         alarm = Alarm(
@@ -36,9 +40,13 @@ internal data class AlarmRow(
             time = LocalTime.ofNanoOfDay(millisOfDay * 1_000_000L),
             days = DayOfWeek.entries.filterTo(mutableSetOf()) { weekdays and it.bit != 0 },
             enabled = enabled,
+            groupId = groupId,
+            personal = personal?.split(',')?.map(Field::valueOf)?.toSet().orEmpty(),
             date = day?.let(java.time.LocalDate::ofEpochDay),
             settings = settings ?: RingSettings(),
         ),
+        pausedAt = pausedAt?.let(Instant::ofEpochMilli),
+        step = step,
         repeats = RepeatCount(manual ?: 0, automatic ?: 0),
         nextAt = nextAt?.let(Instant::ofEpochMilli),
     )
@@ -49,6 +57,10 @@ private val DayOfWeek.bit get() = 1 shl (value - 1)
 
 internal fun AlarmPlan.row() = AlarmRow(
     id = alarm.id,
+    groupId = alarm.groupId,
+    personal = alarm.personal.takeIf { it.isNotEmpty() }?.joinToString(",") { it.name },
+    pausedAt = pausedAt?.toEpochMilli(),
+    step = step,
     day = alarm.date?.toEpochDay(),
     settings = alarm.settings,
     manual = repeats.manual,
@@ -62,11 +74,29 @@ internal fun AlarmPlan.row() = AlarmRow(
 
 @Dao
 internal interface AlarmDao {
+    @Query("SELECT * FROM alarm_groups ORDER BY rowid")
+    fun groups(): Flow<List<AlarmGroup>>
+
+    @Query("SELECT * FROM alarm_groups WHERE id = :id")
+    suspend fun group(id: String): AlarmGroup?
+
+    @Query("SELECT * FROM alarms WHERE groupId = :id ORDER BY millisOfDay, id")
+    suspend fun members(id: String): List<AlarmRow>
+
+    @Upsert
+    suspend fun saveGroup(group: AlarmGroup)
+
+    @Query("DELETE FROM alarm_groups WHERE id = :id")
+    suspend fun deleteGroup(id: String)
+
     @Query("SELECT * FROM alarms ORDER BY millisOfDay, id")
     fun observe(): Flow<List<AlarmRow>>
 
     @Query("SELECT * FROM alarms WHERE id = :id")
     suspend fun find(id: String): AlarmRow?
+
+    @Query("SELECT * FROM alarms WHERE pausedAt <= :now")
+    suspend fun expiredPaused(now: Long): List<AlarmRow>
 
     @Query("SELECT * FROM alarms WHERE nextAt IS NOT NULL ORDER BY nextAt, id")
     suspend fun active(): List<AlarmRow>
@@ -84,7 +114,7 @@ internal class SettingsConverter {
         JSONObject().put("tone", tone).put("name", toneName).put("vibration", vibration.name)
             .put("seconds", seconds).put("fade", fade).put("start", startPercent)
             .put("ramp", fadeSeconds).put("snooze", snooze).put("minutes", minutes)
-            .put("limit", limit).put("auto", auto).toString()
+            .put("limit", limit).put("auto", auto).put("autoEnabled", autoEnabled).toString()
     }
 
     @TypeConverter
@@ -93,12 +123,17 @@ internal class SettingsConverter {
             getString("tone"), getString("name"), Vibration.valueOf(getString("vibration")),
             getInt("seconds"), getBoolean("fade"), getInt("start"), getInt("ramp"),
             getBoolean("snooze"), getInt("minutes"), getInt("limit"), getInt("auto"),
+            optBoolean("autoEnabled", getInt("auto") > 0),
         )
     }
 }
 
 @TypeConverters(SettingsConverter::class)
-@Database(entities = [AlarmRow::class], version = 2, autoMigrations = [AutoMigration(from = 1, to = 2)])
+@Database(
+    entities = [AlarmRow::class, AlarmGroup::class],
+    version = 3,
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3)],
+)
 internal abstract class AlarmDatabase : RoomDatabase() {
     abstract fun alarms(): AlarmDao
 }

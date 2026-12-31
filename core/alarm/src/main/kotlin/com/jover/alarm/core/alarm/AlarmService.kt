@@ -65,7 +65,7 @@ class AlarmService : Service() {
         if (active != null) releaseOutput()
         active = event
         current = ring
-        val settings = ring.plan.alarm.settings
+        val settings = ring.plan.playback
         val duration = settings.seconds * 1000L
         startForeground(
             NOTIFICATION_ID,

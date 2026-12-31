@@ -34,7 +34,7 @@ class RingingTest {
         val settings = RingSettings(minutes = 1, limit = 1, seconds = 15, fadeSeconds = 2)
         val once = Alarm(start.toLocalTime(), label = "Проверка откладывания", settings = settings)
         val weekly = Alarm(second.toLocalTime(), setOf(second.dayOfWeek), "Проверка автоповтора",
-            settings = settings.copy(auto = 1, seconds = 5, snooze = false))
+            settings = settings.copy(auto = 1, autoEnabled = true, seconds = 5, snooze = false))
         val cancelled = Alarm(start.minusSeconds(4).toLocalTime(), label = "Удалённый")
         fun expect(alarm: Alarm, counts: RepeatCount) {
             compose.waitUntil(75000) { engine.state.value is AlarmState.Ringing }
