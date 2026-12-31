@@ -26,11 +26,11 @@ import kotlinx.coroutines.*
 private val patterns = listOf("Выключена", "Стандартная", "Короткая", "Двойная", "Длинная", "Пульсирующая")
 
 @Composable
-internal fun SoundRows(s: RingSettings, change: (RingSettings) -> Unit) {
+internal fun SoundRows(s: RingSettings, source: (Field) -> Source?, change: (Field, RingSettings) -> Unit) {
     var page by rememberSaveable { mutableStateOf("") }
     val context = LocalContext.current
-    SettingRow("Мелодия", s.toneName.ifBlank { "Системная" }) { page = "Мелодия" }
-    SettingRow("Вибрация", patterns[s.vibration.ordinal]) { page = "Вибрация" }
+    SettingRow("Мелодия", s.toneName.ifBlank { "Системная" }, source(Field.TONE)) { page = "Мелодия" }
+    SettingRow("Вибрация", patterns[s.vibration.ordinal], source(Field.VIBRATION)) { page = "Вибрация" }
     if (page.isEmpty()) return
     val output = remember { AlarmOutput(context) }
     DisposableEffect(Unit) { onDispose { output.stop() } }
@@ -45,9 +45,9 @@ internal fun SoundRows(s: RingSettings, change: (RingSettings) -> Unit) {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     if (page == "Вибрация") Vibration.entries.forEach { v ->
                         val candidate = s.copy(vibration = v)
-                        SoundChoice(patterns[v.ordinal], v == s.vibration, { change(candidate); close() },
+                        SoundChoice(patterns[v.ordinal], v == s.vibration, { change(Field.VIBRATION, candidate); close() },
                             if (v == Vibration.OFF) null else ({ output.start(candidate.copy(tone = "silent"), true) }))
-                    } else ToneLibrary(s, output) { change(it); close() }
+                    } else ToneLibrary(s, output) { change(Field.TONE, it); close() }
                 }
             }
         }
