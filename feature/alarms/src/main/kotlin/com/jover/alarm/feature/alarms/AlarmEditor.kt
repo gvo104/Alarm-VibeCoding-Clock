@@ -1,8 +1,5 @@
 package com.jover.alarm.feature.alarms
 
-import android.content.res.Configuration
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
@@ -20,7 +17,6 @@ import androidx.compose.ui.unit.dp
 import com.jover.alarm.core.designsystem.*
 import com.jover.alarm.core.schedule.*
 import java.time.*
-import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
 
@@ -34,7 +30,6 @@ fun Set<DayOfWeek>.summary(): String = when {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AlarmEditor(
     title: String,
@@ -95,28 +90,10 @@ fun AlarmEditor(
                     expired -> "Время уже прошло"
                     else -> nextDetail(now, next, zone)
                 }, color = colors.onSurfaceVariant)
-                WeekdayPicker(draft.days, { draft = draft.copy(days = it, date = null) })
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
-                    val days = DayOfWeek.entries
-                    for ((name, group) in listOf("Будни" to days.take(5), "Выходные" to days.takeLast(2), "Каждый день" to days)) {
-                        val checked = draft.days == group.toSet()
-                        Surface(onClick = {
-                            draft = draft.copy(date = null, days = if (checked) emptySet() else group.toSet())
-                        }, shape = MaterialTheme.shapes.large,
-                            color = if (checked) colors.secondary else colors.surface) {
-                            Text(name, Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
-                                color = if (checked) colors.onSecondary else colors.onSurface,
-                                style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
+                ScheduleFields(draft.days, if (showLabel) draft.date ?: date else null) { days, chosen ->
+                    draft = draft.copy(days = days, date = chosen)
                 }
                 if (showLabel) {
-                    if (draft.days.isEmpty()) {
-                        val format = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.forLanguageTag("ru"))
-                        Surface(shape = MaterialTheme.shapes.large) {
-                            SettingRow("Один раз", (draft.date ?: date).format(format)) { modal = "date" }
-                        }
-                    }
                     OutlinedTextField(draft.label, { draft = draft.copy(label = it) },
                         Modifier.fillMaxWidth(), singleLine = true, label = { Text("Подпись") },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -151,24 +128,6 @@ fun AlarmEditor(
         }
     }
     when (modal) {
-        "date" -> RussianCalendar {
-            val picker = rememberDatePickerState(initialSelectedDateMillis = (draft.date ?: date).toEpochDay() * 86400000L)
-            DatePickerDialog(onDismissRequest = close, confirmButton = {
-                TextButton(onClick = {
-                    picker.selectedDateMillis?.let {
-                        draft = draft.copy(date = LocalDate.ofEpochDay(it / 86400000L), days = emptySet())
-                        close()
-                    }
-                }) { Text("Выбрать") }
-            }, dismissButton = { TextButton(onClick = close) { Text("Отмена") } }) {
-                DatePicker(picker, showModeToggle = false, title = null, headline = {
-                    val chosen = picker.selectedDateMillis?.let { LocalDate.ofEpochDay(it / 86400000L) }
-                    val format = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.forLanguageTag("ru"))
-                    Text(chosen?.format(format) ?: "Выберите дату",
-                        Modifier.padding(20.dp), style = MaterialTheme.typography.titleLarge)
-                })
-            }
-        }
         "discard" -> AlertDialog(onDismissRequest = close, title = { Text("Отменить изменения?") },
             confirmButton = { TextButton(onClick = onClose) { Text("Выйти без сохранения") } },
             dismissButton = { TextButton(onClick = close) { Text("Назад") } })
@@ -187,18 +146,4 @@ fun AlarmEditor(
             },
         )
     }
-}
-
-@Composable
-private fun RussianCalendar(content: @Composable () -> Unit) {
-    val context = LocalContext.current
-    val current = LocalConfiguration.current
-    val localized = remember(context, current) {
-        context.createConfigurationContext(Configuration(current).apply { setLocale(Locale.forLanguageTag("ru-RU")) })
-    }
-    CompositionLocalProvider(
-        LocalContext provides localized,
-        LocalConfiguration provides localized.resources.configuration,
-        content = content,
-    )
 }

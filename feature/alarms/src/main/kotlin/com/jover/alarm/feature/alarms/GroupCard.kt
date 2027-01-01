@@ -35,6 +35,7 @@ internal fun GroupCard(
     configure: () -> Unit,
     toggle: (Boolean) -> Unit,
     add: () -> Unit,
+    addSeries: () -> Unit,
     edit: (String) -> Unit,
     toggleAlarm: (Alarm, Boolean) -> Unit,
 ) {
@@ -78,9 +79,9 @@ internal fun GroupCard(
                     Modifier.fillMaxWidth().padding(start = if (steps.isEmpty()) 0.dp else 20.dp), paused = !group.enabled, name = alarm.label, divider = index != 0)
             }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton(onClick = add) { Text("＋ Будильник") }
+            TextButton(onClick = addSeries) { Text("＋ Серия") }
             SettingsButton("Настроить ${group.name}", configure)
         }
     }
