@@ -69,6 +69,7 @@ sealed interface HomeAction {
     data class CreateSeries(val preview: SeriesPreview) : HomeAction
     data object ResetSeries : HomeAction
     data class SaveGroup(val edit: GroupEdit) : HomeAction
+    data class UndoSkip(val groupId: String, val batch: Long) : HomeAction
     data class DeleteGroup(val id: String) : HomeAction
     data class Save(val alarm: Alarm) : HomeAction
     data class Toggle(val id: String, val enabled: Boolean) : HomeAction
@@ -122,6 +123,7 @@ class HomeViewModel(private val engine: AlarmEngine) : ViewModel() {
                 access.value
             }
             is HomeAction.SaveGroup -> repository.saveGroup(action.edit)
+            is HomeAction.UndoSkip -> repository.undoSkip(action.groupId, action.batch)
             is HomeAction.DeleteGroup -> repository.deleteGroup(action.id)
             is HomeAction.Save -> repository.save(action.alarm)
             is HomeAction.Toggle -> repository.setEnabled(action.id, action.enabled)

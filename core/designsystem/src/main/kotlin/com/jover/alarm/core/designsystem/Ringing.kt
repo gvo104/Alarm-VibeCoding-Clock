@@ -1,8 +1,5 @@
 package com.jover.alarm.core.designsystem
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -112,7 +109,7 @@ fun HoldToSkip(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val progress = remember { Animatable(0f) }
+    var progress by remember(label) { mutableFloatStateOf(0f) }
     val complete by rememberUpdatedState(onComplete)
     Column(
         modifier.fillMaxWidth().heightIn(min = JoverLayout.touch)
@@ -124,19 +121,26 @@ fun HoldToSkip(
                 detectTapGestures(onPress = {
                     coroutineScope {
                         val filling = launch {
-                            progress.animateTo(1f, tween(1000, easing = LinearEasing))
+                            // A safety hold must take a full second even with system animations disabled.
+                            val start = withFrameNanos { it }
+                            while (progress < 1f) {
+                                progress = withFrameNanos { ((it - start) / 1_000_000_000f).coerceIn(0f, 1f) }
+                            }
                             complete()
                         }
-                        tryAwaitRelease()
-                        filling.cancel()
-                        progress.snapTo(0f)
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            filling.cancel()
+                            progress = 0f
+                        }
                     }
                 })
             }
             .drawBehind {
                 drawRoundRect(
                     colors.primary.copy(alpha = .24f),
-                    size = Size(size.width * progress.value, size.height),
+                    size = Size(size.width * progress, size.height),
                     cornerRadius = CornerRadius(size.height / 2),
                 )
             }

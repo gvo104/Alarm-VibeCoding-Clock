@@ -34,6 +34,7 @@ data class AlarmPlan(
     val repeats: RepeatCount = RepeatCount(),
     val pausedAt: Instant? = null,
     val step: CascadeStep? = null,
+    val skipped: SkippedOccurrence? = null,
 ) {
     init {
         require(alarm.enabled == (nextAt != null || pausedAt != null))

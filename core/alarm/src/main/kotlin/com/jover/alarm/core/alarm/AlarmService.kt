@@ -16,12 +16,16 @@ import java.util.Date
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class AlarmService : Service() {
     private val engine get() = (application as AlarmOwner).alarms
     private val handler = Handler(Looper.getMainLooper())
     private val scope = MainScope()
-    private var active: AlarmEvent? = null
+    private val commands = Mutex()
+    private val queue = ArrayDeque<AlarmState.Ringing>()
+    private var handledId = 0
     private var current: AlarmState.Ringing? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var output: AlarmOutput? = null
@@ -32,58 +36,94 @@ class AlarmService : Service() {
         val parts = intent.data?.pathSegments
         val at = parts?.getOrNull(1)?.toLongOrNull()
         val event = if (at != null) AlarmEvent(parts.first(), at) else null
-        if (intent.action == SNOOZE) {
-            if (active == null) stopSelf() else if (active == event) repeatAlarm(true)
-            return START_NOT_STICKY
-        }
-        if (intent.action == STOP) {
-            if (active == null || active == event) stopSelf()
-            return START_NOT_STICKY
-        }
+        // Deliveries, timeout and user commands may arrive while Room is suspended.
         scope.launch {
-            val ringing = event?.let { engine.begin(it) }
-            if (event != null && ringing != null) {
-                startRinging(event, ringing)
-            } else if (active == null) {
-                stopSelf(startId)
+            commands.withLock {
+                handledId = startId
+                if (event != null) handle(event, intent)
+                if (current == null) stopSelf(startId)
             }
         }
         return START_NOT_STICKY
     }
 
-    private fun repeatAlarm(manual: Boolean) {
-        val ring = current ?: return
-        current = null
-        releaseOutput()
-        scope.launch {
-            engine.repository.repeat(ring.plan, manual)
-            if (current == null) stopSelf()
+    private suspend fun handle(event: AlarmEvent, intent: Intent) {
+        val ring = current
+        if (intent.action == null) {
+            val arrival = engine.begin(event) ?: return
+            if (ring == null) startRinging(arrival)
+            else {
+                queue.addLast(arrival)
+                publish(ring)
+            }
+            return
+        }
+        if (ring == null || ring.event != event) return
+        when (intent.action) {
+            STOP -> advance()
+            SNOOZE -> if (ring.canSnooze) advance(repeat = true)
+            SKIP -> {
+                val ids = intent.getStringArrayExtra("ids") ?: return
+                val times = intent.getLongArrayExtra("times") ?: return
+                if (ids.size != times.size) return
+                val targets = ids.indices.mapTo(mutableSetOf()) { AlarmEvent(ids[it], times[it]) }
+                if (engine.repository.skip(ring.plan, targets)) advance()
+            }
         }
     }
 
-    private fun startRinging(event: AlarmEvent, ring: AlarmState.Ringing) {
-        if (active != null) releaseOutput()
-        active = event
-        current = ring
-        val settings = ring.plan.playback
-        val duration = settings.seconds * 1000L
+    private suspend fun advance(repeat: Boolean? = null) {
+        val previous = current ?: return
+        current = null
+        releaseOutput()
+        if (repeat != null) engine.repository.repeat(previous.plan, repeat)
+        while (queue.isNotEmpty()) {
+            val next = queue.removeFirst()
+            val alarm = engine.repository.find(next.event.id)?.alarm ?: continue
+            if (alarm.groupId != next.plan.alarm.groupId || (!alarm.enabled && alarm.days.isNotEmpty())) continue
+            if (alarm.groupId?.let { engine.repository.group(it)?.enabled != true } == true) continue
+            startRinging(next)
+            return
+        }
+        engine.present(null)
+    }
+
+    private fun publish(ring: AlarmState.Ringing) {
+        val visible = ring.copy(waiting = queue.map { it.title })
+        engine.present(visible)
         startForeground(
             NOTIFICATION_ID,
-            notification(event, ring.title),
+            notification(visible),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
         )
+    }
+
+    private fun startRinging(ring: AlarmState.Ringing) {
+        current = ring
+        publish(ring)
+        val settings = ring.plan.playback
+        val duration = settings.seconds * 1000L
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "JoverAlarm:ring")
             .apply { if (duration > 0) acquire(duration + 5000) else acquire() }
         output = AlarmOutput(this).also { it.start(settings) }
-        if (duration > 0) handler.postDelayed({ repeatAlarm(false) }, duration)
+        if (duration > 0) handler.postDelayed({
+            scope.launch {
+                commands.withLock {
+                    if (current?.event == ring.event) {
+                        advance(repeat = false)
+                        if (current == null) stopSelf(handledId)
+                    }
+                }
+            }
+        }, duration)
     }
 
     override fun onDestroy() {
         scope.cancel()
         releaseOutput()
         stopForeground(STOP_FOREGROUND_REMOVE)
-        active?.let { engine.finish(it.at) }
+        engine.present(null)
         super.onDestroy()
     }
 
@@ -93,27 +133,34 @@ class AlarmService : Service() {
         wakeLock?.let { if (it.isHeld) it.release() }
     }
 
-    private fun notification(event: AlarmEvent, title: String): Notification {
+    private fun notification(ring: AlarmState.Ringing): Notification {
+        val event = ring.event
         val show = PendingIntent.getActivity(
             this, 0,
             Intent(this, engine.ringingScreen).setData(eventUri(event)),
             PendingIntent.FLAG_IMMUTABLE,
         )
         val stop = PendingIntent.getService(
-            this, 0, intent(this, event).setAction(STOP), PendingIntent.FLAG_IMMUTABLE,
+            this, 0, stop(this, event), PendingIntent.FLAG_IMMUTABLE,
         )
         val later = PendingIntent.getService(this, 0, snooze(this, event), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, AlarmEngine.CHANNEL)
             .setSmallIcon(R.drawable.ic_alarm)
             .setCategory(Notification.CATEGORY_ALARM)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setContentTitle(title)
-            .setContentText(DateFormat.getTimeFormat(this).format(Date(event.at)))
+            .setContentTitle(ring.title)
+            .setOnlyAlertOnce(true)
+            .setContentText(buildString {
+                append(DateFormat.getTimeFormat(this@AlarmService).format(Date(event.at)))
+                ring.waiting.firstOrNull()?.let { append(" · В очереди — $it") }
+            })
             .setContentIntent(show)
             .setOngoing(true)
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             .apply {
-                if (current?.canSnooze == true) addAction(Notification.Action.Builder(null, "Отложить", later).build())
+                if (ring.canSnooze) addAction(Notification.Action.Builder(
+                    null, "Отложить на ${ring.plan.alarm.settings.minutes} мин", later,
+                ).build())
             }
             .addAction(Notification.Action.Builder(null, getString(R.string.alarm_stop), stop).build())
             .apply { if (engine.canShowFullScreen()) setFullScreenIntent(show, true) }
@@ -125,6 +172,16 @@ class AlarmService : Service() {
         private const val SNOOZE = "com.jover.alarm.SNOOZE"
         internal fun snooze(context: Context, event: AlarmEvent) = intent(context, event).setAction(SNOOZE)
         private const val STOP = "com.jover.alarm.STOP"
+        private const val SKIP = "com.jover.alarm.SKIP"
+        internal fun stop(context: Context, event: AlarmEvent) = intent(context, event).setAction(STOP)
+
+        internal fun skip(context: Context, ring: AlarmState.Ringing): Intent {
+            val events = ring.schedule.targets.toList()
+            return intent(context, ring.event).setAction(SKIP)
+                .putExtra("ids", events.map { it.id }.toTypedArray())
+                .putExtra("times", events.map { it.at }.toLongArray())
+        }
+
         private fun eventUri(event: AlarmEvent) = Uri.Builder().scheme("joveralarm").authority("ring")
             .appendPath(event.id).appendPath(event.at.toString()).build()
 

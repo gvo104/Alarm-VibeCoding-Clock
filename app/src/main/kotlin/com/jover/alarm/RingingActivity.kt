@@ -15,14 +15,13 @@ class RingingActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val alarms = (application as AlarmOwner).alarms
-        val expected = intent.data?.lastPathSegment?.toLongOrNull()
         setContent {
             val state by alarms.state.collectAsState()
             val ringing = state as? AlarmState.Ringing
-            if (ringing == null || ringing.at != expected) {
+            if (ringing == null) {
                 LaunchedEffect(Unit) { finish() }
             } else {
-                JoverTheme { RingingScreen(ringing, { alarms.snooze(ringing.at) }) { alarms.stop(ringing.at) } }
+                JoverTheme { RingingScreen(ringing, alarms::snooze, alarms::stop, alarms::skip) }
             }
         }
     }

@@ -88,7 +88,14 @@ class AlarmRepository private constructor(
         val sameSchedule = old != null && old.alarm.time == alarm.time && old.alarm.date == alarm.date &&
             old.alarm.days == alarm.days && old.alarm.enabled == alarm.enabled
         var plan = if (old != null && sameSchedule) {
-            old.copy(alarm = alarm, step = old.step.takeIf { group?.cascade == true && old.alarm.groupId == group.id })
+            old.copy(
+                alarm = alarm,
+                step = old.step.takeIf { group?.cascade == true && old.alarm.groupId == group.id },
+                skipped = old.skipped?.takeIf {
+                    group != null && old.alarm.groupId == group.id && it.at > now.toEpochMilli() &&
+                        (group.enabled || it.repeats == RepeatCount())
+                },
+            )
         } else alarm.planAfter(now, zone)
         if (!alarm.enabled) return plan
         if (group?.enabled == false && plan.isRepeat) {
@@ -183,27 +190,64 @@ class AlarmRepository private constructor(
         if (current.event != event || now.toEpochMilli() < event.at) return@change null
         val group = current.alarm.groupId?.let { dao.group(it) }
         if (group?.enabled == false) return@change null
-        val remaining = current.afterDelivery(now, zone())
-        var delivered = current
-        database.withTransaction {
-            if (group?.cascade == true && current.step == null && !current.isRepeat) {
-                val members = dao.members(group.id).map { it.plan() }
-                val steps = group.steps(members)
-                val step = steps[event.id]
-                if (step != null) {
-                    delivered = current.copy(step = step)
-                    for (member in members) {
-                        val frozen = steps[member.alarm.id] ?: continue
-                        if (frozen.firstAt == step.firstAt && member.alarm.id != event.id) {
-                            dao.save(member.copy(step = frozen).row())
-                        }
+        if (expired(event, now)) {
+            replace(current, current.afterDelivery(now, zone()))
+            return@change null
+        }
+        val members = if (group == null) listOf(current) else dao.members(group.id).map { it.plan() }
+        val batch = members.coincidences().first { current in it }
+        val lead = batch.minWith(compareBy({ it.isRepeat }, { it.alarm.id }))
+        val steps = group?.steps(members).orEmpty()
+        val step = steps[lead.alarm.id]
+        val changes = batch.map { it to it.afterDelivery(now, zone()) }
+        commitGroup(changes) {
+            if (step != null) {
+                for (member in members) {
+                    val frozen = steps[member.alarm.id] ?: continue
+                    if (frozen.firstAt == step.firstAt && member !in batch && member.step == null) {
+                        dao.save(member.copy(step = frozen).row())
                     }
                 }
             }
-            dao.save(remaining.row())
         }
-        sync(current, remaining)
-        delivered.takeUnless { expired(event, now) }
+        lead.copy(step = step)
+    }
+
+    // Reject a stale hold rather than skipping a different set of alarms.
+    suspend fun skip(ring: AlarmPlan, expected: Set<AlarmEvent>): Boolean = change {
+        val group = ring.alarm.groupId?.let { dao.group(it) } ?: return@change false
+        if (!group.enabled || expected.isEmpty()) return@change false
+        val now = clock.instant()
+        val zone = zone()
+        val members = dao.members(group.id).map { it.plan() }
+        if (ring.ringSchedule(members, now, zone).targets != expected) return@change false
+        val endOfDay = now.atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().minusMillis(1)
+        val changes = members.filter { it.event in expected }.map { plan ->
+            val at = checkNotNull(plan.nextAt)
+            val skipped = SkippedOccurrence(ring.event!!.at, at.toEpochMilli(), plan.repeats, plan.step)
+            val through = if (ring.step == null) endOfDay else at
+            plan to plan.afterDelivery(through, zone).copy(skipped = skipped)
+        }
+        commitGroup(changes) {}
+        true
+    }
+
+    suspend fun undoSkip(groupId: String, batch: Long): AlarmAccess = change {
+        val group = dao.group(groupId) ?: return@change AlarmAccess.Ready
+        val now = clock.instant()
+        val changes = dao.members(groupId).mapNotNull { row ->
+            val old = row.plan()
+            val skip = old.skipped?.takeIf { it.batch == batch } ?: return@mapNotNull null
+            val at = Instant.ofEpochMilli(skip.at)
+            val restored = when {
+                at <= now -> old.copy(skipped = null)
+                !group.enabled -> AlarmPlan(old.alarm.copy(enabled = true), null, pausedAt = at)
+                else -> AlarmPlan(old.alarm.copy(enabled = true), at, skip.repeats,
+                    step = skip.step.takeIf { group.cascade })
+            }
+            old to restored
+        }
+        commitGroup(changes) {}
     }
 
     // Do not advance an event that Android may already be delivering on a cold start.

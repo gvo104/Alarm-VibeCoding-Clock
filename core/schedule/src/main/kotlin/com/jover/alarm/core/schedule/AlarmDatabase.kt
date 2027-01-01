@@ -4,6 +4,7 @@ import androidx.room.AutoMigration
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import org.json.JSONObject
+import androidx.room.Embedded
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Database
@@ -32,7 +33,8 @@ internal data class AlarmRow(
     val groupId: String?,
     val personal: String?,
     val pausedAt: Long?,
-    @androidx.room.Embedded(prefix = "step_") val step: CascadeStep?,
+    @Embedded(prefix = "step_") val step: CascadeStep?,
+    @Embedded(prefix = "skip_") val skipped: SkippedOccurrence?,
 ) {
     fun plan() = AlarmPlan(
         alarm = Alarm(
@@ -48,6 +50,7 @@ internal data class AlarmRow(
         ),
         pausedAt = pausedAt?.let(Instant::ofEpochMilli),
         step = step,
+        skipped = skipped,
         repeats = RepeatCount(manual ?: 0, automatic ?: 0),
         nextAt = nextAt?.let(Instant::ofEpochMilli),
     )
@@ -62,6 +65,7 @@ internal fun AlarmPlan.row() = AlarmRow(
     personal = alarm.personal.takeIf { it.isNotEmpty() }?.joinToString(",") { it.name },
     pausedAt = pausedAt?.toEpochMilli(),
     step = step,
+    skipped = skipped,
     day = alarm.date?.toEpochDay(),
     settings = alarm.settings,
     manual = repeats.manual,
@@ -135,8 +139,8 @@ internal class SettingsConverter {
 @TypeConverters(SettingsConverter::class)
 @Database(
     entities = [AlarmRow::class, AlarmGroup::class],
-    version = 3,
-    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3)],
+    version = 4,
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4)],
 )
 internal abstract class AlarmDatabase : RoomDatabase() {
     abstract fun alarms(): AlarmDao
