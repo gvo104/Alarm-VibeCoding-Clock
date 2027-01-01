@@ -44,6 +44,31 @@ class AlarmRepository private constructor(
         replace(old, reconcile(old, alarm, group))
     }
 
+    // Null means the displayed preview has become stale. Never create unreviewed dates.
+    suspend fun createSeries(preview: SeriesPreview, excludeId: String? = null): SeriesResult? = change {
+        val series = preview.series
+        val group = series.groupId?.let { dao.group(it) ?: return@change null }
+        val appointments = database.withTransaction {
+            val candidates = dao.members(series.groupId).filterNot { it.id == excludeId }
+            val now = clock.instant()
+            val zone = zone()
+            val actual = series.preview(candidates.map { it.plan() }, now, zone)
+            if (actual != preview || actual.error != null) return@withTransaction null
+            val plans = actual.missing.map { slot ->
+                val alarm = Alarm(slot.time, slot.days, date = slot.date).join(group)
+                reconcile(null, alarm, group, now, zone)
+            }
+            if (plans.isNotEmpty()) dao.insertSeries(plans.map { it.row() })
+            plans
+        } ?: return@change null
+        var result = AlarmAccess.Ready
+        for (plan in appointments) {
+            val access = sync(null, plan)
+            if (access != AlarmAccess.Ready) result = access
+        }
+        SeriesResult(appointments.size, result, group?.enabled == false)
+    }
+
     suspend fun setEnabled(id: String, enabled: Boolean): AlarmAccess = change {
         val old = find(id) ?: return@change AlarmAccess.Ready
         if (old.alarm.enabled == enabled) return@change AlarmAccess.Ready
@@ -52,13 +77,14 @@ class AlarmRepository private constructor(
     }
 
     // Keep an exact paused instant so resuming cannot silently move an expired one-shot to tomorrow.
-    private fun reconcile(old: AlarmPlan?, draft: Alarm, group: AlarmGroup?): AlarmPlan {
+    private fun reconcile(
+        old: AlarmPlan?, draft: Alarm, group: AlarmGroup?,
+        now: Instant = clock.instant(), zone: ZoneId = this.zone(),
+    ): AlarmPlan {
         val alarm = if (group == null) draft else draft.copy(
             settings = draft.settings.inherit(group.settings, draft.personal),
         )
         require(!alarm.enabled || alarm.settings.audible)
-        val now = clock.instant()
-        val zone = zone()
         val sameSchedule = old != null && old.alarm.time == alarm.time && old.alarm.date == alarm.date &&
             old.alarm.days == alarm.days && old.alarm.enabled == alarm.enabled
         var plan = if (old != null && sameSchedule) {

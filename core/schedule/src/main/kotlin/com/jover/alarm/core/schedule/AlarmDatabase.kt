@@ -5,6 +5,7 @@ import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import org.json.JSONObject
 import androidx.room.Dao
+import androidx.room.Insert
 import androidx.room.Database
 import androidx.room.Entity
 import androidx.room.PrimaryKey
@@ -80,8 +81,8 @@ internal interface AlarmDao {
     @Query("SELECT * FROM alarm_groups WHERE id = :id")
     suspend fun group(id: String): AlarmGroup?
 
-    @Query("SELECT * FROM alarms WHERE groupId = :id ORDER BY millisOfDay, id")
-    suspend fun members(id: String): List<AlarmRow>
+    @Query("SELECT * FROM alarms WHERE groupId IS :id ORDER BY millisOfDay, id")
+    suspend fun members(id: String?): List<AlarmRow>
 
     @Upsert
     suspend fun saveGroup(group: AlarmGroup)
@@ -91,6 +92,9 @@ internal interface AlarmDao {
 
     @Query("SELECT * FROM alarms ORDER BY millisOfDay, id")
     fun observe(): Flow<List<AlarmRow>>
+
+    @Insert
+    suspend fun insertSeries(rows: List<AlarmRow>)
 
     @Query("SELECT * FROM alarms WHERE id = :id")
     suspend fun find(id: String): AlarmRow?

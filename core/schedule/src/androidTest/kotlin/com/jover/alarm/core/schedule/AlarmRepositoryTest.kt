@@ -158,6 +158,57 @@ class AlarmRepositoryTest {
         }
     }
 
+    @Test fun seriesIsAtomicAndEachAlarmIsIndependent() = runBlocking {
+        val group = AlarmGroup("Работа", settings = RingSettings(seconds = 30), cascade = true)
+        val series = AlarmSeries(seven.time, days = setOf(MONDAY, FRIDAY), groupId = group.id)
+        val preview = series.preview(emptyList(), sunday, UTC)
+        open(sunday).use { repo ->
+            repo.saveGroup(GroupEdit(group))
+            val results = List(2) { async { repo.createSeries(preview) } }.awaitAll()
+            assertEquals(1, results.count { it?.created == 3 })
+            assertEquals(3, scheduled.size)
+            val plans = repo.plans.first()
+            assertEquals(3, plans.map { it.alarm.id }.distinct().size)
+            assertTrue(plans.all { it.alarm.settings == group.settings && it.alarm.personal.isEmpty() })
+            assertEquals(3, group.steps(plans).size)
+            repo.save(plans[1].alarm.copy(days = setOf(MONDAY)))
+            repo.setEnabled(plans[0].alarm.id, false)
+            assertEquals(plans[2], repo.find(plans[2].alarm.id))
+            assertEquals(2, scheduled.size)
+        }
+    }
+
+    @Test fun pausedSeriesSkipsDuplicatesAndKeepsPersonalValues() = runBlocking {
+        val group = AlarmGroup("Ночь", enabled = false)
+        val existing = seven.copy(enabled = false, settings = RingSettings(minutes = 15)).join(group, true)
+        open(sunday).use { repo ->
+            repo.saveGroup(GroupEdit(group))
+            repo.save(existing)
+            val series = AlarmSeries(seven.time, groupId = group.id)
+            val preview = series.preview(repo.plans.first(), sunday, UTC)
+            assertEquals(SeriesResult(2, AlarmAccess.Ready, true), repo.createSeries(preview))
+            assertTrue(scheduled.isEmpty())
+            assertEquals(existing, repo.find(existing.id)!!.alarm)
+            assertTrue(series.preview(repo.plans.first(), sunday, UTC).missing.isEmpty())
+        }
+        open(sunday).use { repo ->
+            repo.saveGroup(GroupEdit(group.copy(enabled = true)))
+            assertEquals(2, scheduled.size)
+            assertEquals(existing, repo.find(existing.id)!!.alarm)
+        }
+    }
+
+    @Test fun stalePreviewCannotRollToTomorrowOrRecreateRemovedGroup() = runBlocking {
+        val series = AlarmSeries(seven.time)
+        open(sunday.plusSeconds(3600)).use { repo ->
+            assertNull(repo.createSeries(series.preview(emptyList(), sunday, UTC)))
+            val absent = series.copy(groupId = "absent")
+            assertNull(repo.createSeries(absent.preview(emptyList(), sunday, UTC)))
+            assertTrue(repo.plans.first().isEmpty())
+            assertTrue(scheduled.isEmpty())
+        }
+    }
+
     @Test fun delayedRepeatSurvivesReopen() = runBlocking {
         val original = seven.copy(settings = RingSettings(minutes = 3, limit = 1, auto = 1))
         open(sunday).use { it.save(original) }
