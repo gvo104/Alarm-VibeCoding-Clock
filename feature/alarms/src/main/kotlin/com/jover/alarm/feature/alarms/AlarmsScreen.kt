@@ -44,6 +44,29 @@ fun AlarmsScreen(
     var groupEditor by rememberSaveable { mutableStateOf<String?>(null) }
     var creatingIn by rememberSaveable { mutableStateOf<String?>(null) }
     var collapsed by rememberSaveable { mutableStateOf<Set<String>>(emptySet()) }
+    var seriesOpen by rememberSaveable { mutableStateOf(false) }
+    var notice by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.seriesStatus) {
+        val result = (state.seriesStatus as? SeriesStatus.Saved)?.result ?: return@LaunchedEffect
+        creatingIn?.let { collapsed = collapsed - it }
+        notice = when {
+            result.paused -> "Добавлено · ${result.created}. Группа на паузе"
+            result.access != AlarmAccess.Ready -> "Сохранено · ${result.created}. Проверьте разрешения"
+            else -> "Будильники созданы · ${result.created}"
+        }
+        seriesOpen = false
+        onAction(HomeAction.ResetSeries)
+    }
+    if (seriesOpen) {
+        SeriesEditor(state, creatingIn, close = {
+            seriesOpen = false
+            onAction(HomeAction.ResetSeries)
+        }, create = {
+            creatingIn = it.series.groupId
+            onAction(HomeAction.CreateSeries(it))
+        })
+        return
+    }
     groupEditor?.let { id ->
         val initial = if (id.isEmpty()) rememberSaveable { AlarmGroup("") }
             else state.groups.find { it.id == id } ?: return@let
@@ -62,6 +85,11 @@ fun AlarmsScreen(
     val next = state.next
     val empty = state.alarms.isEmpty() && state.groups.isEmpty() && state.probe == null
     val messages = remember { SnackbarHostState() }
+    LaunchedEffect(notice) {
+        val text = notice ?: return@LaunchedEffect
+        messages.showSnackbar(text)
+        notice = null
+    }
     var pending by remember { mutableStateOf<Alarm?>(null) }
     var previous by remember { mutableStateOf<Alarm?>(null) }
     val currentAction by rememberUpdatedState(onAction)
@@ -128,6 +156,7 @@ fun AlarmsScreen(
                                 configure = { groupEditor = group.id },
                                 toggle = { onAction(HomeAction.SaveGroup(GroupEdit(group.copy(enabled = it)))) },
                                 add = { creatingIn = group.id; editing = "" },
+                                addSeries = { creatingIn = group.id; seriesOpen = true },
                                 edit = { editing = it },
                                 toggleAlarm = { alarm, enabled ->
                                     if (enabled && !alarm.settings.audible) editing = alarm.id
@@ -194,7 +223,22 @@ fun AlarmsScreen(
                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     FilledTonalButton(onClick = { groupEditor = "" }) { Text("＋  Создать группу") }
-                    AddButton("Добавить будильник", onClick = { creatingIn = null; editing = "" })
+                    Box {
+                        var menu by rememberSaveable { mutableStateOf(false) }
+                        AddButton("Добавить будильник", onClick = { menu = true })
+                        DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem({ Text("Один будильник") }, onClick = {
+                                menu = false
+                                creatingIn = null
+                                editing = ""
+                            })
+                            DropdownMenuItem({ Text("Серия будильников") }, onClick = {
+                                menu = false
+                                creatingIn = null
+                                seriesOpen = true
+                            })
+                        }
+                    }
                 }
             }
         }

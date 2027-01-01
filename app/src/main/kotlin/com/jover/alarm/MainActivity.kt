@@ -79,7 +79,9 @@ class MainActivity : ComponentActivity() {
             return
         }
         model.handle(action)
-        val enabling = (action is HomeAction.Save && action.alarm.enabled) ||
+        val enabling = (action is HomeAction.CreateSeries && model.home.value?.groups?.none {
+            it.id == action.preview.series.groupId && !it.enabled
+        } == true) || (action is HomeAction.Save && action.alarm.enabled) ||
             (action is HomeAction.Toggle && action.enabled) ||
             (action is HomeAction.SaveGroup && action.edit.group.enabled && (action.edit.additions.isNotEmpty() ||
                 model.home.value?.alarms?.any { it.alarm.groupId == action.edit.group.id && it.alarm.enabled } == true))

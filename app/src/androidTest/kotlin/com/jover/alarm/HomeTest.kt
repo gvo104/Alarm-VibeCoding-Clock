@@ -38,6 +38,7 @@ class HomeTest {
         try {
             waitFor(hasContentDescription("Добавить будильник"))
             compose.onNodeWithContentDescription("Добавить будильник").performClick()
+            compose.onNodeWithText("Один будильник").performClick()
             compose.onNodeWithTag("time").performClick()
             compose.onNodeWithText("ЧЧММ").performTextReplacement(time.toString().replace(":", ""))
             compose.onNode(hasText(time.toString()) and hasClickAction()).performClick()
@@ -72,6 +73,7 @@ class HomeTest {
         try {
             waitFor(hasContentDescription("Добавить будильник"))
             compose.onNodeWithContentDescription("Добавить будильник").performClick()
+            compose.onNodeWithText("Один будильник").performClick()
             compose.onNodeWithText("Будни").performClick()
             compose.onNodeWithContentDescription("понедельник").assertIsOn()
             compose.onNodeWithText("Будни").performClick()

@@ -64,10 +64,16 @@ internal fun Options(
 ) {
     var open by rememberSaveable { mutableStateOf(false) }
     SettingRow(title, format(value), source) { open = true }
-    if (!open) return
+    if (open) NumberOptionsDialog(title, value, choices, range, unit, format, { open = false }, update)
+}
+
+@Composable
+internal fun NumberOptionsDialog(
+    title: String, value: Int, choices: List<Int>, range: IntRange?,
+    unit: String, format: (Int) -> String, close: () -> Unit, update: (Int) -> Unit,
+) {
     var custom by rememberSaveable { mutableStateOf("") }
     val number = custom.toIntOrNull()
-    val close = { open = false }
     AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

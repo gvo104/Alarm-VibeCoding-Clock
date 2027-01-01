@@ -8,6 +8,8 @@ import com.jover.alarm.core.schedule.AlarmAccess
 import com.jover.alarm.core.schedule.AlarmPlan
 import com.jover.alarm.core.schedule.AlarmGroup
 import com.jover.alarm.core.schedule.GroupEdit
+import com.jover.alarm.core.schedule.SeriesPreview
+import com.jover.alarm.core.schedule.SeriesResult
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -17,6 +19,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
+sealed interface SeriesStatus {
+    data object Idle : SeriesStatus
+    data object Saving : SeriesStatus
+    data object Stale : SeriesStatus
+    data class Saved(val result: SeriesResult) : SeriesStatus
+}
+
 data class HomeState(
     val plans: List<AlarmPlan>,
     val access: AlarmAccess,
@@ -24,6 +33,7 @@ data class HomeState(
     val now: Instant,
     val probeDenied: Boolean = false,
     val groups: List<AlarmGroup> = emptyList(),
+    val seriesStatus: SeriesStatus = SeriesStatus.Idle,
 ) {
     val alarms = plans.filterNot { it.alarm.id == AlarmEngine.PROBE }
     val ungrouped = alarms.filter { it.alarm.groupId == null }
@@ -56,6 +66,8 @@ internal fun nextDetail(now: Instant, at: Instant, zone: ZoneId): String {
 }
 
 sealed interface HomeAction {
+    data class CreateSeries(val preview: SeriesPreview) : HomeAction
+    data object ResetSeries : HomeAction
     data class SaveGroup(val edit: GroupEdit) : HomeAction
     data class DeleteGroup(val id: String) : HomeAction
     data class Save(val alarm: Alarm) : HomeAction
@@ -70,6 +82,7 @@ class HomeViewModel(private val engine: AlarmEngine) : ViewModel() {
     private val repository = engine.repository
     private val access = MutableStateFlow(engine.access())
     private val fullScreen = MutableStateFlow(engine.canShowFullScreen())
+    private val seriesStatus = MutableStateFlow<SeriesStatus>(SeriesStatus.Idle)
     private val probeDenied = MutableStateFlow(false)
 
     // Restart the countdown immediately when returning from the background.
@@ -85,6 +98,7 @@ class HomeViewModel(private val engine: AlarmEngine) : ViewModel() {
     val home = combine(schedule, access, fullScreen, ticks, probeDenied) { (plans, groups), access, full, now, denied ->
         HomeState(plans, access, full, now, denied, groups)
     }
+        .combine(seriesStatus) { screen, status -> screen.copy(seriesStatus = status) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), null)
 
     fun refresh(deniedProbe: Boolean = false) {
@@ -96,6 +110,17 @@ class HomeViewModel(private val engine: AlarmEngine) : ViewModel() {
 
     fun handle(action: HomeAction) = update {
         when (action) {
+            is HomeAction.CreateSeries -> {
+                if (seriesStatus.value == SeriesStatus.Saving) return@update access.value
+                seriesStatus.value = SeriesStatus.Saving
+                val result = repository.createSeries(action.preview, AlarmEngine.PROBE)
+                seriesStatus.value = result?.let(SeriesStatus::Saved) ?: SeriesStatus.Stale
+                result?.access ?: access.value
+            }
+            HomeAction.ResetSeries -> {
+                seriesStatus.value = SeriesStatus.Idle
+                access.value
+            }
             is HomeAction.SaveGroup -> repository.saveGroup(action.edit)
             is HomeAction.DeleteGroup -> repository.deleteGroup(action.id)
             is HomeAction.Save -> repository.save(action.alarm)
