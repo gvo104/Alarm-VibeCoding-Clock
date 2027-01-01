@@ -33,6 +33,7 @@ internal fun GroupCard(
     expanded: Boolean,
     expand: () -> Unit,
     configure: () -> Unit,
+    undoSkip: (Long) -> Unit,
     toggle: (Boolean) -> Unit,
     add: () -> Unit,
     addSeries: () -> Unit,
@@ -66,6 +67,7 @@ internal fun GroupCard(
                 if (group.cascade && dates[index] != null && dates[index]?.minusDays(1) == dates.subList(0, index).lastOrNull { it != null })
                     add("Следующий день")
                 add(alarm.date?.format(DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageTag("ru"))) ?: alarm.days.summary())
+                if ((plan.skipped?.at ?: 0) > state.now.toEpochMilli()) add("Пропуск")
                 if (plan.isRepeat) add("Повтор в ${plan.nextAt?.atZone(zone)?.format(format)}")
                 if (alarm.personal.isNotEmpty()) add("Свои · ${alarm.personal.size}")
             }.joinToString(" · ")
@@ -83,6 +85,17 @@ internal fun GroupCard(
             TextButton(onClick = add) { Text("＋ Будильник") }
             TextButton(onClick = addSeries) { Text("＋ Серия") }
             SettingsButton("Настроить ${group.name}", configure)
+        }
+    }
+    val skips = members.mapNotNull { it.skipped }.filter { it.at > state.now.toEpochMilli() }
+    for ((batch, events) in skips.groupBy { it.batch }) {
+        val first = java.time.Instant.ofEpochMilli(events.minOf { it.at }).atZone(zone)
+        val time = if (first.toLocalDate() == state.now.atZone(zone).toLocalDate()) first.format(format)
+            else first.format(DateTimeFormatter.ofPattern("dd.MM HH:mm"))
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            val suffix = if (events.size > 1) " и ещё ${events.size - 1}" else ""
+            Text("Пропуск · $time$suffix", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = { undoSkip(batch) }) { Text("Отменить пропуск") }
         }
     }
 }

@@ -1,18 +1,22 @@
 package com.jover.alarm.core.alarm
 
-import com.jover.alarm.core.schedule.AlarmPlan
 import android.app.Activity
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.content.Intent
 import android.os.Build
 import com.jover.alarm.core.schedule.AlarmAccess
 import com.jover.alarm.core.schedule.AlarmEvent
+import com.jover.alarm.core.schedule.AlarmPlan
 import com.jover.alarm.core.schedule.AlarmRepository
+import com.jover.alarm.core.schedule.RingSchedule
+import com.jover.alarm.core.schedule.ringSchedule
+import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -24,7 +28,15 @@ interface AlarmOwner {
 sealed interface AlarmState {
     data object Idle : AlarmState
     data class Scheduled(val at: Long) : AlarmState
-    data class Ringing(val at: Long, val title: String, val plan: AlarmPlan) : AlarmState {
+    data class Ringing(
+        val plan: AlarmPlan,
+        val title: String,
+        val group: String?,
+        val schedule: RingSchedule = RingSchedule(),
+        val waiting: List<String> = emptyList(),
+    ) : AlarmState {
+        val event = checkNotNull(plan.event)
+        val at get() = event.at
         val canSnooze get() = plan.alarm.id != AlarmEngine.PROBE && plan.repeats.canSnooze(plan.alarm.settings)
     }
 }
@@ -41,10 +53,21 @@ class AlarmEngine(
     private val ringing = MutableStateFlow<AlarmState.Ringing?>(null)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    // A long-running alarm may cross midnight without a database change.
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val clock = ringing.transformLatest { active ->
+        emit(Unit)
+        while (active != null) {
+            delay(60_000L - System.currentTimeMillis() % 60_000L)
+            emit(Unit)
+        }
+    }
+
     // The probe controls are independent of the regular alarms displayed on the home screen.
-    val state = combine(repository.plans, ringing) { plans, active ->
+    val state = combine(repository.plans, ringing, clock) { plans, active, _ ->
         val probe = plans.firstOrNull { it.alarm.id == PROBE }?.event
-        active ?: probe?.let { AlarmState.Scheduled(it.at) } ?: AlarmState.Idle
+        active?.copy(schedule = active.plan.ringSchedule(plans, Instant.now(), ZoneId.systemDefault()))
+            ?: probe?.let { AlarmState.Scheduled(it.at) } ?: AlarmState.Idle
     }.stateIn(scope, SharingStarted.Eagerly, AlarmState.Idle)
 
     init {
@@ -54,7 +77,8 @@ class AlarmEngine(
         notifications.createNotificationChannel(channel)
         repository.groups.onEach { groups ->
             val active = ringing.value ?: return@onEach
-            if (groups.any { it.id == active.plan.alarm.groupId && !it.enabled }) stop(active.at)
+            val id = active.plan.alarm.groupId ?: return@onEach
+            if (groups.none { it.id == id && it.enabled }) stop(active.event)
         }.launchIn(scope)
     }
 
@@ -77,14 +101,18 @@ class AlarmEngine(
 
     suspend fun cancel() = probeEdits.withLock { repository.delete(PROBE) }
 
-    fun stop(at: Long) {
-        if (ringing.value?.at == at) app.stopService(Intent(app, AlarmService::class.java))
+    fun stop(event: AlarmEvent) {
+        if (ringing.value?.event == event) app.startService(AlarmService.stop(app, event))
     }
 
-    fun snooze(at: Long) {
+    fun snooze(event: AlarmEvent) {
         val current = ringing.value ?: return
-        if (at == current.at && current.canSnooze) {
-            app.startService(AlarmService.snooze(app, current.plan.event!!))
+        if (current.event == event && current.canSnooze) app.startService(AlarmService.snooze(app, event))
+    }
+
+    fun skip(ring: AlarmState.Ringing) {
+        if (ring.event == ringing.value?.event && ring.schedule.targets.isNotEmpty()) {
+            app.startService(AlarmService.skip(app, ring))
         }
     }
 
@@ -94,11 +122,11 @@ class AlarmEngine(
         val group = alarm.groupId?.let { repository.group(it) }
         val title = if (alarm.id == PROBE) app.getString(R.string.alarm_notification)
         else listOfNotNull(group?.name, alarm.label.takeIf { it.isNotBlank() }).joinToString(" · ").ifBlank { app.getString(R.string.alarm_default) }
-        AlarmState.Ringing(event.at, title, plan).also { ringing.value = it }
+        AlarmState.Ringing(plan, title, group?.name)
     }
 
-    internal fun finish(at: Long) {
-        ringing.update { current -> current?.takeUnless { it.at == at } }
+    internal fun present(ring: AlarmState.Ringing?) {
+        ringing.value = ring
     }
 
     companion object {

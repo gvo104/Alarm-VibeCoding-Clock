@@ -18,7 +18,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.jover.alarm.core.alarm.AlarmEngine
-import com.jover.alarm.core.alarm.AlarmState
 import com.jover.alarm.core.designsystem.*
 import com.jover.alarm.core.schedule.Alarm
 import com.jover.alarm.core.schedule.AlarmAccess
@@ -154,6 +153,7 @@ fun AlarmsScreen(
                                     collapsed = if (group.id in collapsed) collapsed - group.id else collapsed + group.id
                                 },
                                 configure = { groupEditor = group.id },
+                                undoSkip = { onAction(HomeAction.UndoSkip(group.id, it)) },
                                 toggle = { onAction(HomeAction.SaveGroup(GroupEdit(group.copy(enabled = it)))) },
                                 add = { creatingIn = group.id; editing = "" },
                                 addSeries = { creatingIn = group.id; seriesOpen = true },
@@ -371,15 +371,6 @@ private fun ProbeCard(event: AlarmEvent, onAction: (HomeAction) -> Unit) {
                 secondary = true,
             )
         }
-    }
-}
-
-@Composable
-fun RingingScreen(ringing: AlarmState.Ringing, onSnooze: () -> Unit, onStop: () -> Unit) {
-    val time = Instant.ofEpochMilli(ringing.at).atZone(ZoneId.systemDefault()).toLocalTime()
-    RingingLayout(title = ringing.title, time = time) {
-        if (ringing.canSnooze) JoverButton("Отложить на ${ringing.plan.alarm.settings.minutes} мин", onSnooze)
-        JoverButton(stringResource(R.string.alarm_stop), onClick = onStop, secondary = ringing.canSnooze)
     }
 }
 

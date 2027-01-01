@@ -1,6 +1,7 @@
 package com.jover.alarm
 
 import android.Manifest
+import android.app.NotificationManager
 import android.media.AudioManager
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -15,9 +16,79 @@ import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 
-// Explicit opt-in only. This test plays four audible alarms in about 100 seconds.
+// Explicit opt-in only. Exercise the service with real AlarmManager deliveries.
 class RingingTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test fun groupedDeliveryAndNotificationActions() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("groupDelivery") == "true")
+        val app = compose.activity.application
+        val engine = (app as AlarmOwner).alarms
+        val repo = engine.repository
+        val notifications = app.getSystemService(NotificationManager::class.java)
+        InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(
+            app.packageName, Manifest.permission.POST_NOTIFICATIONS,
+        )
+        val settings = RingSettings(tone = "silent", vibration = Vibration.SHORT, seconds = 30)
+        val work = AlarmGroup("Работа", settings = settings, cascade = true)
+        val study = AlarmGroup("Учёба", settings = settings)
+        val start = ZonedDateTime.now().plusSeconds(8).withNano(0)
+        fun alarm(group: AlarmGroup, offset: Long) = start.plusSeconds(offset).let {
+            Alarm(it.toLocalTime(), date = it.toLocalDate()).join(group)
+        }
+        val first = alarm(work, 0)
+        val duplicate = alarm(work, 0)
+        val second = alarm(study, 0)
+        val last = alarm(work, 120)
+        val entries = listOf(first, duplicate, second, last)
+        fun ringing() = engine.state.value as? AlarmState.Ringing
+        fun actions() = notifications.activeNotifications.single { it.id == 1 }.notification.actions
+        try {
+            runBlocking {
+                repo.saveGroup(GroupEdit(work))
+                repo.saveGroup(GroupEdit(study))
+                entries.forEach { assertEquals(AlarmAccess.Ready, repo.save(it)) }
+            }
+            compose.waitUntil(20000) { ringing()?.waiting?.size == 1 }
+            val active = ringing()!!
+            val pending = active.waiting.single()
+            assertEquals(setOf("Работа", "Учёба"), setOf(active.group, pending))
+            fun checkWork() {
+                assertEquals(1, ringing()!!.schedule.count)
+                assertEquals(2, ringing()!!.plan.step!!.size)
+                compose.onNodeWithText("Пропустить ещё 1 звонок каскада").performTouchInput { click() }
+                assertEquals("Работа", ringing()!!.group)
+            }
+            if (active.group == work.name) checkWork()
+            val stop = actions().single { it.title == "Остановить" }.actionIntent
+            stop.send()
+            compose.waitUntil(6000) { ringing()?.group == pending }
+            val next = ringing()!!
+            assertEquals(active.at, next.at)
+            stop.send() // Previous notification must not stop the next ring at the same instant.
+            if (pending == work.name) checkWork()
+            compose.waitUntil(5000) { notifications.activeNotifications.any {
+                it.notification.extras.getCharSequence("android.title")?.toString() == pending
+            } }
+            assertEquals(next.event, ringing()!!.event)
+            actions().single { it.title.toString().startsWith("Отложить") }.actionIntent.send()
+            compose.waitUntil(6000) { ringing() == null }
+            runBlocking {
+                assertTrue(repo.find(next.event.id)!!.isRepeat)
+                for (alarm in entries.dropLast(1).filterNot { it.id == next.event.id }) {
+                    assertFalse(repo.find(alarm.id)!!.alarm.enabled)
+                }
+                assertNotNull(repo.find(last.id)!!.event)
+            }
+        } finally {
+            ringing()?.let { engine.stop(it.event) }
+            runBlocking {
+                entries.forEach { repo.delete(it.id) }
+                repo.deleteGroup(work.id)
+                repo.deleteGroup(study.id)
+            }
+        }
+    }
 
     @Test fun cascadeDelivery() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("cascadeAudio") == "true")
@@ -55,7 +126,7 @@ class RingingTest {
                 compose.waitUntil(9000) { engine.state.value !is AlarmState.Ringing }
             }
         } finally {
-            (engine.state.value as? AlarmState.Ringing)?.let { engine.stop(it.at) }
+            (engine.state.value as? AlarmState.Ringing)?.let { engine.stop(it.event) }
             runBlocking {
                 alarms.forEach { repo.delete(it.id) }
                 repo.deleteGroup(group.id)
@@ -117,7 +188,7 @@ class RingingTest {
                 assertTrue(repo.find(weekly.id)!!.nextAt!! > start.plusDays(6).toInstant())
             }
         } finally {
-            (engine.state.value as? AlarmState.Ringing)?.let { engine.stop(it.at) }
+            (engine.state.value as? AlarmState.Ringing)?.let { engine.stop(it.event) }
             runBlocking { listOf(once, weekly, cancelled).forEach { repo.delete(it.id) } }
         }
     }
