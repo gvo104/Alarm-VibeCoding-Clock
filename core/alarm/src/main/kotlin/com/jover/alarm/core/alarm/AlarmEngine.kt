@@ -52,6 +52,10 @@ class AlarmEngine(
         channel.setSound(null, null)
         channel.enableVibration(false)
         notifications.createNotificationChannel(channel)
+        repository.groups.onEach { groups ->
+            val active = ringing.value ?: return@onEach
+            if (groups.any { it.id == active.plan.alarm.groupId && !it.enabled }) stop(active.at)
+        }.launchIn(scope)
     }
 
     fun canShowFullScreen(): Boolean =
@@ -87,8 +91,9 @@ class AlarmEngine(
     internal suspend fun begin(event: AlarmEvent): AlarmState.Ringing? = probeEdits.withLock {
         val plan = repository.consumePlan(event) ?: return null
         val alarm = plan.alarm
+        val group = alarm.groupId?.let { repository.group(it) }
         val title = if (alarm.id == PROBE) app.getString(R.string.alarm_notification)
-        else alarm.label.ifBlank { app.getString(R.string.alarm_default) }
+        else listOfNotNull(group?.name, alarm.label.takeIf { it.isNotBlank() }).joinToString(" · ").ifBlank { app.getString(R.string.alarm_default) }
         AlarmState.Ringing(event.at, title, plan).also { ringing.value = it }
     }
 

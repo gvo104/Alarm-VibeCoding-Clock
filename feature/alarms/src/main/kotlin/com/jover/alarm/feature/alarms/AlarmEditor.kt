@@ -5,8 +5,12 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -39,6 +43,8 @@ fun AlarmEditor(
     onSave: (Alarm) -> Unit,
     onDelete: (() -> Unit)? = null,
     showLabel: Boolean = true,
+    groups: List<AlarmGroup> = emptyList(),
+    plans: List<AlarmPlan> = emptyList(),
 ) {
     var draft by rememberSaveable { mutableStateOf(alarm) }
     var modal by rememberSaveable { mutableStateOf("") }
@@ -57,11 +63,17 @@ fun AlarmEditor(
     val next = draft.copy(enabled = true).planAfter(now, zone).nextAt!!
     val date = next.atZone(zone).toLocalDate()
     val expired = draft.enabled && draft.date != null && date != draft.date
+    val group = groups.find { it.id == draft.groupId }
+    val step = group?.let {
+        val candidate = if (draft == alarm) plans.firstOrNull { it.alarm.id == draft.id } else null
+        it.steps(plans.filterNot { p -> p.alarm.id == draft.id } + (candidate ?: draft.planAfter(now, zone)))[draft.id]
+    }
     val error = when {
         expired -> "Выберите будущую дату или время"
         draft.enabled && !draft.settings.audible -> "Выберите мелодию или включите вибрацию"
         else -> null
     }
+    val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
     Surface(Modifier.fillMaxSize(), color = colors.background) {
         Column(Modifier.safeDrawingPadding().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -79,6 +91,7 @@ fun AlarmEditor(
                 TimeWheels(draft.time) { draft = draft.copy(time = it) }
                 Text(when {
                     !draft.enabled -> "Выключен"
+                    group?.enabled == false -> "Группа на паузе"
                     expired -> "Время уже прошло"
                     else -> nextDetail(now, next, zone)
                 }, color = colors.onSurfaceVariant)
@@ -105,9 +118,29 @@ fun AlarmEditor(
                         }
                     }
                     OutlinedTextField(draft.label, { draft = draft.copy(label = it) },
-                        Modifier.fillMaxWidth(), singleLine = true, label = { Text("Подпись") })
+                        Modifier.fillMaxWidth(), singleLine = true, label = { Text("Подпись") },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }))
                     ToggleRow("Включён", draft.enabled) { draft = draft.copy(enabled = it) }
-                    RingEditor(draft.settings) { draft = draft.copy(settings = it) }
+                    if (groups.isNotEmpty()) {
+                        Membership(draft, groups, onDelete != null, { draft = it }, onSave)
+                    }
+                    if (step != null) {
+                        Text("Каскад · ${step.index + 1} из ${step.size}. Нарастанием управляет группа «${group?.name}». Личные настройки сохранятся.",
+                            style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                    }
+                    RingEditor(draft.settings, source = { field ->
+                        group?.let {
+                            val personal = field in draft.personal
+                            Source(if (personal) "Своё · вернуть общее" else "Как в группе", highlighted = personal) {
+                                val fields = if (personal) draft.personal - field else draft.personal + field
+                                draft = draft.copy(personal = fields, settings = draft.settings.inherit(group.settings, fields))
+                            }
+                        }
+                    }) { field, settings ->
+                        val fields = if (group == null) emptySet() else draft.personal + field
+                        draft = draft.copy(settings = settings, personal = fields)
+                    }
                     if (onDelete != null) TextButton(onClick = { confirmDelete = true }) { Text("Удалить") }
                 }
             }

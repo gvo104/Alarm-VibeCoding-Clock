@@ -6,6 +6,8 @@ import com.jover.alarm.core.alarm.AlarmEngine
 import com.jover.alarm.core.schedule.Alarm
 import com.jover.alarm.core.schedule.AlarmAccess
 import com.jover.alarm.core.schedule.AlarmPlan
+import com.jover.alarm.core.schedule.AlarmGroup
+import com.jover.alarm.core.schedule.GroupEdit
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -21,15 +23,17 @@ data class HomeState(
     val fullScreen: Boolean,
     val now: Instant,
     val probeDenied: Boolean = false,
+    val groups: List<AlarmGroup> = emptyList(),
 ) {
     val alarms = plans.filterNot { it.alarm.id == AlarmEngine.PROBE }
+    val ungrouped = alarms.filter { it.alarm.groupId == null }
     val probe = plans.firstOrNull { it.alarm.id == AlarmEngine.PROBE }?.event
     val next = if (access != AlarmAccess.Ready) null else plans
         .filter { it.nextAt?.isAfter(now) == true }
         .minByOrNull { checkNotNull(it.nextAt) }
 
     val blocked = access == AlarmAccess.ExactAlarmsDisabled ||
-        (access == AlarmAccess.NotificationsDisabled && (probeDenied || plans.any { it.alarm.enabled }))
+        (access == AlarmAccess.NotificationsDisabled && (probeDenied || plans.any { it.nextAt != null }))
 }
 
 private val dateFormat = DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.forLanguageTag("ru"))
@@ -52,6 +56,8 @@ internal fun nextDetail(now: Instant, at: Instant, zone: ZoneId): String {
 }
 
 sealed interface HomeAction {
+    data class SaveGroup(val edit: GroupEdit) : HomeAction
+    data class DeleteGroup(val id: String) : HomeAction
     data class Save(val alarm: Alarm) : HomeAction
     data class Toggle(val id: String, val enabled: Boolean) : HomeAction
     data class Delete(val id: String) : HomeAction
@@ -75,7 +81,10 @@ class HomeViewModel(private val engine: AlarmEngine) : ViewModel() {
         }
     }
 
-    val home = combine(repository.plans, access, fullScreen, ticks, probeDenied, ::HomeState)
+    private val schedule = combine(repository.plans, repository.groups, ::Pair)
+    val home = combine(schedule, access, fullScreen, ticks, probeDenied) { (plans, groups), access, full, now, denied ->
+        HomeState(plans, access, full, now, denied, groups)
+    }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), null)
 
     fun refresh(deniedProbe: Boolean = false) {
@@ -87,6 +96,8 @@ class HomeViewModel(private val engine: AlarmEngine) : ViewModel() {
 
     fun handle(action: HomeAction) = update {
         when (action) {
+            is HomeAction.SaveGroup -> repository.saveGroup(action.edit)
+            is HomeAction.DeleteGroup -> repository.deleteGroup(action.id)
             is HomeAction.Save -> repository.save(action.alarm)
             is HomeAction.Toggle -> repository.setEnabled(action.id, action.enabled)
             is HomeAction.Delete -> {

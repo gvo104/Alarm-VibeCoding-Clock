@@ -23,6 +23,9 @@ import com.jover.alarm.core.designsystem.*
 import com.jover.alarm.core.schedule.Alarm
 import com.jover.alarm.core.schedule.AlarmAccess
 import com.jover.alarm.core.schedule.AlarmEvent
+import com.jover.alarm.core.schedule.AlarmGroup
+import com.jover.alarm.core.schedule.GroupEdit
+import com.jover.alarm.core.schedule.join
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
@@ -38,10 +41,26 @@ fun AlarmsScreen(
     onDemo: (() -> Unit)? = null,
 ) {
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
+    var groupEditor by rememberSaveable { mutableStateOf<String?>(null) }
+    var creatingIn by rememberSaveable { mutableStateOf<String?>(null) }
+    var collapsed by rememberSaveable { mutableStateOf<Set<String>>(emptySet()) }
+    groupEditor?.let { id ->
+        val initial = if (id.isEmpty()) rememberSaveable { AlarmGroup("") }
+            else state.groups.find { it.id == id } ?: return@let
+        val close = { groupEditor = null }
+        GroupEditor(initial, state, id.isNotEmpty(), close, {
+            close()
+            onAction(HomeAction.SaveGroup(it))
+        }, {
+            close()
+            onAction(HomeAction.DeleteGroup(id))
+        })
+        return
+    }
     val colors = MaterialTheme.colorScheme
     val zone = ZoneId.systemDefault()
     val next = state.next
-    val empty = state.alarms.isEmpty() && state.probe == null
+    val empty = state.alarms.isEmpty() && state.groups.isEmpty() && state.probe == null
     val messages = remember { SnackbarHostState() }
     var pending by remember { mutableStateOf<Alarm?>(null) }
     var previous by remember { mutableStateOf<Alarm?>(null) }
@@ -83,7 +102,8 @@ fun AlarmsScreen(
                             val at = next?.nextAt
                             val edit = next?.alarm?.id?.takeUnless { it == AlarmEngine.PROBE }
                             NextAlarmCard(
-                                heading = stringResource(R.string.next_alarm),
+                                heading = listOfNotNull(stringResource(R.string.next_alarm),
+                                    state.groups.find { it.id == next?.alarm?.groupId }?.name).joinToString(" · "),
                                 time = at?.atZone(zone)?.toLocalTime(),
                                 detail = if (at == null) "Нет активных будильников"
                                     else nextDetail(state.now, at, zone),
@@ -98,7 +118,30 @@ fun AlarmsScreen(
                             Spacer(Modifier.height(JoverLayout.gap))
                         }
                     }
-                    if (state.alarms.isNotEmpty()) {
+                    for (group in state.groups) {
+                        item(key = "group:${group.id}") {
+                            GroupCard(
+                                group, state, group.id !in collapsed,
+                                expand = {
+                                    collapsed = if (group.id in collapsed) collapsed - group.id else collapsed + group.id
+                                },
+                                configure = { groupEditor = group.id },
+                                toggle = { onAction(HomeAction.SaveGroup(GroupEdit(group.copy(enabled = it)))) },
+                                add = { creatingIn = group.id; editing = "" },
+                                edit = { editing = it },
+                                toggleAlarm = { alarm, enabled ->
+                                    if (enabled && !alarm.settings.audible) editing = alarm.id
+                                    else {
+                                        previous = alarm
+                                        pending = alarm.copy(enabled = enabled).takeIf { enabled && group.enabled }
+                                        onAction(HomeAction.Toggle(alarm.id, enabled))
+                                    }
+                                },
+                            )
+                            Spacer(Modifier.height(JoverLayout.gap))
+                        }
+                    }
+                    if (state.ungrouped.isNotEmpty()) {
                         item(key = "ungrouped") {
                             Row(
                                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
@@ -107,17 +150,17 @@ fun AlarmsScreen(
                             ) {
                                 Text("Без группы", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                                 Text(
-                                    "${state.alarms.count { it.alarm.enabled }} из ${state.alarms.size}",
+                                    "${state.ungrouped.count { it.alarm.enabled }} из ${state.ungrouped.size}",
                                     color = colors.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                             }
                         }
                     }
-                    itemsIndexed(state.alarms, key = { _, plan -> "alarm:${plan.alarm.id}" }) { index, plan ->
+                    itemsIndexed(state.ungrouped, key = { _, plan -> "alarm:${plan.alarm.id}" }) { index, plan ->
                         val alarm = plan.alarm
                         val top = if (index == 0) 18.dp else 0.dp
-                        val bottom = if (index == state.alarms.lastIndex) 18.dp else 0.dp
+                        val bottom = if (index == state.ungrouped.lastIndex) 18.dp else 0.dp
                         Surface(shape = RoundedCornerShape(top, top, bottom, bottom)) {
                             AlarmRow(
                                 time = alarm.time,
@@ -148,27 +191,32 @@ fun AlarmsScreen(
                     Snackbar(data, containerColor = colors.surfaceVariant,
                         contentColor = colors.onSurface, actionColor = colors.secondary)
                 }
-                AddButton(
-                    "Добавить будильник",
-                    onClick = { editing = "" },
-                    modifier = Modifier.align(Alignment.End).padding(end = 20.dp, top = 8.dp, bottom = 20.dp),
-                )
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    FilledTonalButton(onClick = { groupEditor = "" }) { Text("＋  Создать группу") }
+                    AddButton("Добавить будильник", onClick = { creatingIn = null; editing = "" })
+                }
             }
         }
     }
 
     editing?.let { id ->
         LaunchedEffect(id) { pending = null }
-        val alarm = if (id.isEmpty()) rememberSaveable { Alarm(LocalTime.now().plusHours(1).withMinute(0).withSecond(0).withNano(0)) }
+        val alarm = if (id.isEmpty()) rememberSaveable {
+            Alarm(LocalTime.now().plusHours(1).withMinute(0).withSecond(0).withNano(0))
+                .join(state.groups.find { it.id == creatingIn })
+        }
             else state.alarms.find { it.alarm.id == id }?.alarm ?: return@let
         AlarmEditor(
             title = if (id.isEmpty()) "Новый будильник" else "Будильник",
             alarm = alarm,
+            groups = state.groups,
+            plans = state.alarms,
             onClose = { editing = null },
             onSave = {
                 editing = null
                 previous = alarm.takeIf { id.isNotEmpty() }
-                pending = it.takeIf { it.enabled }
+                pending = it.takeIf { a -> a.enabled && state.groups.none { g -> g.id == a.groupId && !g.enabled } }
                 onAction(HomeAction.Save(it))
             },
             onDelete = if (id.isEmpty()) null else ({
