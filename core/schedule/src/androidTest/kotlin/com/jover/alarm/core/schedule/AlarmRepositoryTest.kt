@@ -36,6 +36,150 @@ class AlarmRepositoryTest {
         context, scheduler, file, Clock.fixed(now, UTC), { UTC },
     )
 
+    private suspend fun AlarmRepository.deliver(alarm: Alarm) = consumePlan(find(alarm.id)!!.event!!)!!
+    private suspend fun AlarmRepository.following(ring: AlarmPlan) =
+        ring.ringSchedule(plans.first(), ring.nextAt!!, UTC)
+
+    @Test fun mondaySkipSurvivesPauseAndRestoresOnlyFutureEvents() = runBlocking {
+        val morning = Instant.parse("2026-12-28T07:00:00Z")
+        val work = AlarmGroup("Работа")
+        val study = AlarmGroup("Учёба")
+        val weekdays = setOf(MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY)
+        val first = seven.copy(days = weekdays).join(work)
+        val off = Alarm(LocalTime.of(7, 10), setOf(MONDAY), enabled = false).join(work)
+        val last = Alarm(LocalTime.of(7, 20), weekdays).join(work)
+        val other = Alarm(LocalTime.of(7, 15), setOf(MONDAY, WEDNESDAY)).join(study)
+        val single = Alarm(LocalTime.of(9, 30))
+        open(morning.minusSeconds(600)).use { repo ->
+            for (g in listOf(work, study)) repo.saveGroup(GroupEdit(g))
+            for (a in listOf(first, off, last, other, single)) repo.save(a)
+        }
+        open(morning).use { repo ->
+            val ring = repo.deliver(first)
+            val info = repo.following(ring)
+            assertEquals(1, info.count)
+            assertEquals(morning.plusSeconds(1200), info.next)
+            repo.setEnabled(off.id, true)
+            assertEquals(2, repo.following(ring).count)
+            assertFalse(repo.skip(ring, info.targets))
+            repo.setEnabled(off.id, false)
+            assertTrue(repo.skip(ring, info.targets))
+            assertEquals(morning.plusSeconds(900), repo.nearest.first()!!.at.let(Instant::ofEpochMilli))
+            assertEquals(morning.plusSeconds(86400 + 1200), repo.find(last.id)!!.nextAt)
+            assertTrue(repo.find(last.id)!!.alarm.enabled)
+            assertEquals(morning.plusSeconds(86400), repo.find(first.id)!!.nextAt)
+            repo.saveGroup(GroupEdit(work.copy(enabled = false)))
+            repo.saveGroup(GroupEdit(work))
+            assertEquals(4, scheduled.size)
+        }
+        open(morning.plusSeconds(300)).use { repo ->
+            repo.restore()
+            assertEquals(morning.plusSeconds(86400 + 1200), repo.find(last.id)!!.nextAt)
+            repo.undoSkip(work.id, morning.toEpochMilli())
+            assertEquals(morning.plusSeconds(1200), repo.find(last.id)!!.nextAt)
+            assertEquals(morning.plusSeconds(86400), repo.find(first.id)!!.nextAt)
+            assertFalse(repo.find(off.id)!!.alarm.enabled)
+            assertTrue(repo.find(single.id)!!.event in scheduled)
+        }
+    }
+
+    @Test fun nightSkipCrossesMidnightWithoutTouchingBreakfast() = runBlocking {
+        val airport = AlarmGroup("Аэропорт", cascade = true)
+        val night = listOf("23:30", "00:00", "00:30", "01:00", "08:00").map { Alarm(LocalTime.parse(it)).join(airport) }
+        val start = Instant.parse("2026-12-27T23:30:00Z")
+        open(start.minusSeconds(300)).use { repo ->
+            repo.saveGroup(GroupEdit(airport))
+            night.forEach { repo.save(it) }
+        }
+        open(start).use { repo ->
+            val ring = repo.deliver(night.first())
+            val info = repo.following(ring)
+            assertEquals(3, info.count)
+            assertTrue(repo.skip(ring, info.targets))
+            assertEquals(night.last().id, scheduled.single().id)
+            assertFalse(repo.find(night[1].id)!!.alarm.enabled)
+        }
+        open(start.plusSeconds(2100)).use { repo ->
+            repo.restore()
+            assertEquals(night.last().id, scheduled.single().id)
+            repo.undoSkip(airport.id, start.toEpochMilli())
+            assertEquals(night.drop(2).map { it.id }.toSet(), scheduled.map { it.id }.toSet())
+            assertEquals(2, repo.find(night[2].id)!!.step!!.index)
+            assertFalse(repo.find(night[1].id)!!.alarm.enabled)
+        }
+    }
+
+    @Test fun lastStepNeverFallsBackToDayAndNoonSkipsOnlyToday() = runBlocking {
+        val g = AlarmGroup("Работа", cascade = true)
+        val alarms = listOf("07:00", "07:20", "12:00", "18:00", "18:15", "00:05").map { Alarm(LocalTime.parse(it)).join(g) }
+        open(sunday).use { repo ->
+            repo.saveGroup(GroupEdit(g))
+            alarms.forEach { repo.save(it) }
+        }
+        open(sunday.plusSeconds(3600)).use { repo ->
+            val ring = repo.deliver(alarms[0])
+            assertEquals(setOf(repo.find(alarms[1].id)!!.event), repo.following(ring).targets)
+        }
+        open(sunday.plusSeconds(4800)).use { repo ->
+            val ring = repo.deliver(alarms[1])
+            assertNotNull(ring.step)
+            assertEquals(0, repo.following(ring).count)
+        }
+        open(sunday.plusSeconds(21600)).use { repo ->
+            val ring = repo.deliver(alarms[2])
+            assertNull(ring.step)
+            val info = repo.following(ring)
+            assertEquals(2, info.count)
+            assertTrue(repo.skip(ring, info.targets))
+            assertEquals(alarms.last().id, scheduled.single().id)
+        }
+    }
+
+    @Test fun scheduledAlarmWinsEvenIfRepeatCallbackArrivesFirst() = runBlocking {
+        val group = AlarmGroup("Работа")
+        val study = AlarmGroup("Учёба")
+        val first = seven.join(group)
+        val planned = Alarm(LocalTime.of(7, 10), settings = RingSettings(vibration = Vibration.OFF)).join(group, true)
+        val other = Alarm(planned.time).join(study)
+        val later = Alarm(LocalTime.of(7, 20)).join(group)
+        open(sunday).use { repo ->
+            for (g in listOf(group, study)) repo.saveGroup(GroupEdit(g))
+            for (a in listOf(first, planned, other, later)) repo.save(a)
+        }
+        open(sunday.plusSeconds(3604)).use { repo -> repo.repeat(repo.deliver(first), true) }
+        open(sunday.plusSeconds(4204)).use { repo ->
+            val pending = repo.find(planned.id)!!.event!!
+            val repeat = repo.find(first.id)!!.event!!
+            val ring = repo.consumePlan(repeat)!!
+            assertEquals(planned.id, ring.alarm.id)
+            assertEquals(Vibration.OFF, ring.playback.vibration)
+            assertNull(repo.consumePlan(pending))
+            assertNull(repo.consumePlan(repeat))
+            assertEquals(other, repo.deliver(other).alarm)
+            assertEquals(later.id, scheduled.single().id)
+        }
+    }
+
+    @Test fun daySkipAndUndoIncludePendingRepeat() = runBlocking {
+        val work = AlarmGroup("Работа")
+        val first = seven.join(work)
+        val second = Alarm(LocalTime.of(7, 5)).join(work)
+        open(sunday).use { repo ->
+            repo.saveGroup(GroupEdit(work))
+            repo.save(first)
+            repo.save(second)
+        }
+        open(sunday.plusSeconds(3600)).use { repo -> repo.repeat(repo.deliver(first), true) }
+        open(sunday.plusSeconds(3900)).use { repo ->
+            val ring = repo.deliver(second)
+            assertTrue(repo.skip(ring, repo.following(ring).targets))
+            assertTrue(scheduled.isEmpty())
+            repo.undoSkip(work.id, ring.event!!.at)
+            assertEquals(first.id, scheduled.single().id)
+            assertEquals(RepeatCount(manual = 1), repo.find(first.id)!!.repeats)
+        }
+    }
+
     @Test fun groupPauseExceptionsCopyAndRemoval() = runBlocking {
         val work = AlarmGroup("Работа")
         val study = AlarmGroup("Учёба")
