@@ -33,6 +33,7 @@ internal data class AlarmRow(
     val groupId: String?,
     val personal: String?,
     val pausedAt: Long?,
+    val lastDay: Long?,
     @Embedded(prefix = "step_") val step: CascadeStep?,
     @Embedded(prefix = "skip_") val skipped: SkippedOccurrence?,
 ) {
@@ -50,6 +51,7 @@ internal data class AlarmRow(
         ),
         pausedAt = pausedAt?.let(Instant::ofEpochMilli),
         step = step,
+        lastDay = lastDay,
         skipped = skipped,
         repeats = RepeatCount(manual ?: 0, automatic ?: 0),
         nextAt = nextAt?.let(Instant::ofEpochMilli),
@@ -65,6 +67,7 @@ internal fun AlarmPlan.row() = AlarmRow(
     personal = alarm.personal.takeIf { it.isNotEmpty() }?.joinToString(",") { it.name },
     pausedAt = pausedAt?.toEpochMilli(),
     step = step,
+    lastDay = lastDay,
     skipped = skipped,
     day = alarm.date?.toEpochDay(),
     settings = alarm.settings,
@@ -77,8 +80,67 @@ internal fun AlarmPlan.row() = AlarmRow(
     nextAt = nextAt?.toEpochMilli(),
 )
 
+@Entity(tableName = "deliveries", primaryKeys = ["id", "at"])
+internal data class Delivery(
+    val id: String,
+    val at: Long,
+    val groupId: String?,
+    @Embedded val repeats: RepeatCount,
+    @Embedded(prefix = "step_") val step: CascadeStep?,
+    val startedAt: Long? = null,
+)
+
+@Entity(tableName = "schedule_state")
+internal data class ScheduleState(
+    @PrimaryKey val id: Int = 1,
+    val zone: String,
+    val wall: Long,
+    val elapsed: Long,
+    val boot: Int,
+    val lockedChanges: Boolean = false,
+)
+
 @Dao
 internal interface AlarmDao {
+    @Query("SELECT * FROM schedule_state WHERE id = 1")
+    suspend fun state(): ScheduleState?
+
+    @Upsert
+    suspend fun saveState(state: ScheduleState)
+
+    @Query("SELECT * FROM deliveries ORDER BY rowid")
+    suspend fun deliveries(): List<Delivery>
+
+    @Insert
+    suspend fun enqueue(delivery: Delivery)
+
+    @Query("UPDATE deliveries SET startedAt = :now WHERE id = :id AND at = :at AND startedAt IS NULL")
+    suspend fun start(id: String, at: Long, now: Long)
+
+    @Query("DELETE FROM deliveries WHERE id = :id AND at = :at")
+    suspend fun complete(id: String, at: Long)
+
+    @Query("DELETE FROM deliveries WHERE id = :id")
+    suspend fun discard(id: String)
+
+    @Query("DELETE FROM deliveries WHERE groupId = :id")
+    suspend fun discardGroup(id: String)
+
+    @Query("DELETE FROM deliveries")
+    suspend fun clearQueue()
+
+    @Query("DELETE FROM alarms")
+    suspend fun clearPlans()
+
+    @Query("DELETE FROM alarm_groups")
+    suspend fun clearGroups()
+
+    @Query("SELECT * FROM alarm_groups")
+    suspend fun allGroups(): List<AlarmGroup>
+
+    @Query("SELECT * FROM alarms")
+    suspend fun all(): List<AlarmRow>
+
     @Query("SELECT * FROM alarm_groups ORDER BY rowid")
     fun groups(): Flow<List<AlarmGroup>>
 
@@ -102,12 +164,6 @@ internal interface AlarmDao {
 
     @Query("SELECT * FROM alarms WHERE id = :id")
     suspend fun find(id: String): AlarmRow?
-
-    @Query("SELECT * FROM alarms WHERE pausedAt <= :now")
-    suspend fun expiredPaused(now: Long): List<AlarmRow>
-
-    @Query("SELECT * FROM alarms WHERE nextAt IS NOT NULL ORDER BY nextAt, id")
-    suspend fun active(): List<AlarmRow>
 
     @Upsert
     suspend fun save(row: AlarmRow)
@@ -138,9 +194,9 @@ internal class SettingsConverter {
 
 @TypeConverters(SettingsConverter::class)
 @Database(
-    entities = [AlarmRow::class, AlarmGroup::class],
-    version = 4,
-    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4)],
+    entities = [AlarmRow::class, AlarmGroup::class, Delivery::class, ScheduleState::class],
+    version = 5,
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4), AutoMigration(from = 4, to = 5)],
 )
 internal abstract class AlarmDatabase : RoomDatabase() {
     abstract fun alarms(): AlarmDao

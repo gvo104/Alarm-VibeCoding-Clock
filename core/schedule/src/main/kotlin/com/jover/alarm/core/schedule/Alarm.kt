@@ -35,6 +35,7 @@ data class AlarmPlan(
     val pausedAt: Instant? = null,
     val step: CascadeStep? = null,
     val skipped: SkippedOccurrence? = null,
+    val lastDay: Long? = null,
 ) {
     init {
         require(alarm.enabled == (nextAt != null || pausedAt != null))
@@ -53,13 +54,17 @@ fun Alarm.planAfter(now: Instant, zone: ZoneId): AlarmPlan {
     for (offset in 0L..7L) {
         val date = start.plusDays(offset)
         if (days.isNotEmpty() && date.dayOfWeek !in days) continue
-        val local = date.atTime(time)
-        val transition = zone.rules.getTransition(local)
-        // Use the first valid minute in a gap, and only the earlier offset in an overlap.
-        val at = if (transition?.isGap == true) transition.instant else local.atZone(zone).toInstant()
+        val at = onDate(date, zone)
         if (at > now) return AlarmPlan(if (this.date == null) this else copy(date = date), at)
     }
     error("No future occurrence for $time on $days")
+}
+
+internal fun Alarm.onDate(date: LocalDate, zone: ZoneId): Instant {
+    val local = date.atTime(time)
+    val transition = zone.rules.getTransition(local)
+    // First valid minute in a gap, earlier offset only in an overlap.
+    return if (transition?.isGap == true) transition.instant else local.atZone(zone).toInstant()
 }
 
 internal fun AlarmPlan.afterDelivery(now: Instant, zone: ZoneId): AlarmPlan =
