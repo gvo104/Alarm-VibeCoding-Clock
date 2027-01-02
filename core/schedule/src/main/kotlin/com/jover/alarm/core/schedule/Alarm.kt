@@ -27,6 +27,9 @@ data class Alarm(
 
 data class AlarmEvent(val id: String, val at: Long)
 
+fun Alarm.hasSameSchedule(other: Alarm) =
+    time == other.time && date == other.date && days == other.days && enabled == other.enabled
+
 // A one-shot keeps its original instant until an explicit edit or reactivation.
 data class AlarmPlan(
     val alarm: Alarm,

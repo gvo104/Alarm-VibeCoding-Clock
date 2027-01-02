@@ -160,6 +160,45 @@ class AlarmRepositoryTest {
         }
     }
 
+    @Test fun undoEditRestoresExactRepeatAndRejectsLateOrStaleUndo() = runBlocking {
+        val group = AlarmGroup("Работа", cascade = true, settings = RingSettings(limit = 1))
+        val first = seven.join(group)
+        val later = Alarm(LocalTime.of(7, 20)).join(group)
+        open(sunday).use { repo ->
+            repo.saveGroup(GroupEdit(group))
+            repo.save(first)
+            repo.save(later)
+        }
+        val now = sunday.plusSeconds(3607)
+        val (before, saved) = open(now).use { repo ->
+            repo.repeat(repo.deliver(first), true)
+            val repeat = repo.find(first.id)!!
+            assertNotNull(repeat.step)
+            assertFalse(repeat.repeats.canSnooze(repeat.alarm.settings))
+            repo.save(first.copy(label = "Новая подпись"))
+            assertEquals(repeat.nextAt, repo.find(first.id)!!.nextAt)
+            val changed = first.copy(time = LocalTime.of(8, 0))
+            repo.save(changed)
+            val edited = repo.find(first.id)!!
+            assertEquals(UndoResult.Applied(AlarmAccess.Ready), repo.undoEdit(edited, repeat))
+            assertEquals(repeat, repo.find(first.id))
+            assertTrue(repeat.event in scheduled)
+            assertFalse(edited.event in scheduled)
+            repo.save(changed)
+            repo.save(changed.copy(label = "Другая правка"))
+            assertEquals(UndoResult.Stale, repo.undoEdit(edited, repeat))
+            assertEquals("Другая правка", repo.find(first.id)!!.alarm.label)
+            repo.save(changed)
+            repeat to edited
+        }
+        open(before.nextAt!!).use { repo ->
+            assertEquals(UndoResult.Stale, repo.undoEdit(saved, before))
+            assertEquals(saved, repo.find(first.id))
+            assertTrue(saved.event in scheduled)
+            assertFalse(before.event in scheduled)
+        }
+    }
+
     @Test fun daySkipAndUndoIncludePendingRepeat() = runBlocking {
         val work = AlarmGroup("Работа")
         val first = seven.join(work)

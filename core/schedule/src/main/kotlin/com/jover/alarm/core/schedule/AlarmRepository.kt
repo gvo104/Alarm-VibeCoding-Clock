@@ -15,6 +15,12 @@ import kotlinx.coroutines.withContext
 
 data class PendingRing(val plan: AlarmPlan, val endsAt: Long?)
 
+sealed interface UndoResult {
+    data class Applied(val access: AlarmAccess) : UndoResult
+    sealed interface Problem : UndoResult
+    data object Stale : Problem
+}
+
 enum class AlarmAccess { Ready, NotificationsDisabled, ExactAlarmsDisabled }
 
 interface AlarmScheduler {
@@ -52,6 +58,28 @@ class AlarmRepository private constructor(
         val old = lookup(alarm.id)
         val group = alarm.groupId?.let { dao.group(it) ?: return@change AlarmAccess.Ready }
         replace(old, reconcile(old, alarm, group))
+    }
+
+    // The snackbar belongs to one exact edit. Never recreate an expired or superseded event.
+    suspend fun undoEdit(saved: AlarmPlan, previous: AlarmPlan?): UndoResult = change {
+        val now = clock.instant()
+        val id = saved.alarm.id
+        if (saved.nextAt == null || saved.nextAt <= now || lookup(id) != saved) return@change UndoResult.Stale
+        if (previous == null) {
+            remove(saved)
+            return@change UndoResult.Applied(AlarmAccess.Ready)
+        }
+        val alarm = previous.alarm
+        val at = previous.nextAt ?: previous.pausedAt
+        if (alarm.id != id || (at != null && at <= now)) return@change UndoResult.Stale
+        val group = alarm.groupId?.let { dao.group(it) ?: return@change UndoResult.Stale }
+        if (alarm.enabled && (!alarm.settings.audible || (group?.enabled == false) != (previous.pausedAt != null))) {
+            return@change UndoResult.Stale
+        }
+        if (group != null && alarm.settings.inherit(group.settings, alarm.personal) != alarm.settings) {
+            return@change UndoResult.Stale
+        }
+        UndoResult.Applied(replace(saved, reconcile(previous, alarm, group, now)))
     }
 
     // Null means the displayed preview has become stale. Never create unreviewed dates.
@@ -98,9 +126,7 @@ class AlarmRepository private constructor(
             settings = draft.settings.inherit(group.settings, draft.personal),
         )
         require(!alarm.enabled || alarm.settings.audible)
-        val sameSchedule = old != null && old.alarm.time == alarm.time && old.alarm.date == alarm.date &&
-            old.alarm.days == alarm.days && old.alarm.enabled == alarm.enabled
-        var plan = if (old != null && sameSchedule) {
+        var plan = if (old != null && old.alarm.hasSameSchedule(alarm)) {
             old.copy(
                 alarm = alarm,
                 step = old.step.takeIf { group?.cascade == true && old.alarm.groupId == group.id },
@@ -182,6 +208,11 @@ class AlarmRepository private constructor(
 
     suspend fun delete(id: String) = change {
         val old = lookup(id) ?: return@change
+        remove(old)
+    }
+
+    private suspend fun remove(old: AlarmPlan) {
+        val id = old.alarm.id
         database.withTransaction { dao.delete(id); dao.discard(id) }
         old.event?.let(scheduler::cancel)
     }

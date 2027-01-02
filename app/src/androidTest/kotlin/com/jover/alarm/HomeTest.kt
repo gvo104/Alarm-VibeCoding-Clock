@@ -112,6 +112,43 @@ class HomeTest {
         }
     }
 
+    @Test fun undoTimeEditRestoresSnooze() {
+        val app = compose.activity.application
+        val repo = (app as AlarmOwner).alarms.repository
+        InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(
+            app.packageName, Manifest.permission.POST_NOTIFICATIONS,
+        )
+        val time = LocalTime.now().plusHours(2).withSecond(0).withNano(0)
+        val alarm = Alarm(time, settings = RingSettings(tone = "silent", limit = 1))
+        val changed = time.plusHours(1)
+        try {
+            val before = runBlocking {
+                repo.save(alarm)
+                repo.repeat(repo.find(alarm.id)!!, byUser = true)
+                repo.find(alarm.id)!!
+            }
+            assertEquals(1, before.repeats.manual)
+            waitFor(hasText("Повтор в", substring = true))
+            compose.onNodeWithText(time.toString()).performClick()
+            compose.onNodeWithText("Повтор в", substring = true).assertExists()
+            compose.onNodeWithTag("time").performClick()
+            compose.onNodeWithText("ЧЧММ").performTextReplacement(changed.toString().replace(":", ""))
+            compose.onNode(hasText(changed.toString()) and hasClickAction()).performClick()
+            compose.onNodeWithText("После сохранения текущий повтор отменится").assertExists()
+            compose.onNodeWithText("Сохранить").performClick()
+            waitFor(hasText("Отменить"))
+            compose.onNodeWithText("Отменить").performClick()
+            val restored = runBlocking {
+                kotlinx.coroutines.withTimeout(5000) {
+                    repo.plans.first { plans -> plans.any { it.alarm == alarm } }.single { it.alarm == alarm }
+                }
+            }
+            assertEquals(before, restored)
+        } finally {
+            runBlocking { repo.delete(alarm.id) }
+        }
+    }
+
     @Test fun turningOffFirstAlarmUpdatesClockAndSurvivesRecreation() {
         val app = compose.activity.application
         val engine = (app as AlarmOwner).alarms
