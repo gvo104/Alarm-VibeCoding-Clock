@@ -40,6 +40,10 @@ class ReliabilityFixture {
                     repo.saveGroup(GroupEdit(second))
                     repo.save(alarm(0, "Второй").join(second))
                 }
+                "skip" -> {
+                    repo.save(alarm(600, "Второй").join(first))
+                    repo.save(alarm(1200, "Третий").join(first))
+                }
                 "clock" -> repo.save(alarm(180, "Ежедневно").copy(date = null, days = java.time.DayOfWeek.entries.toSet()))
                 "single" -> Unit
                 else -> error("Unknown scenario")

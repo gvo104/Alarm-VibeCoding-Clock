@@ -10,6 +10,7 @@ import com.jover.alarm.core.schedule.AlarmGroup
 import com.jover.alarm.core.schedule.GroupEdit
 import com.jover.alarm.core.schedule.SeriesPreview
 import com.jover.alarm.core.schedule.SeriesResult
+import com.jover.alarm.core.schedule.UndoResult
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -34,6 +35,7 @@ data class HomeState(
     val probeDenied: Boolean = false,
     val groups: List<AlarmGroup> = emptyList(),
     val seriesStatus: SeriesStatus = SeriesStatus.Idle,
+    val undoProblem: UndoResult.Problem? = null,
 ) {
     val alarms = plans.filterNot { it.alarm.id == AlarmEngine.PROBE }
     val ungrouped = alarms.filter { it.alarm.groupId == null }
@@ -87,6 +89,8 @@ sealed interface HomeAction {
     data object ResetSeries : HomeAction
     data class SaveGroup(val edit: GroupEdit) : HomeAction
     data class UndoSkip(val groupId: String, val batch: Long) : HomeAction
+    data class UndoEdit(val saved: AlarmPlan, val previous: AlarmPlan?) : HomeAction
+    data object DismissUndoProblem : HomeAction
     data class DeleteGroup(val id: String) : HomeAction
     data class Save(val alarm: Alarm) : HomeAction
     data class Toggle(val id: String, val enabled: Boolean) : HomeAction
@@ -101,6 +105,7 @@ class HomeViewModel(private val engine: AlarmEngine) : ViewModel() {
     private val access = MutableStateFlow(engine.access())
     private val fullScreen = MutableStateFlow(engine.canShowFullScreen())
     private val seriesStatus = MutableStateFlow<SeriesStatus>(SeriesStatus.Idle)
+    private val undoProblem = MutableStateFlow<UndoResult.Problem?>(null)
     private val probeDenied = MutableStateFlow(false)
 
     // Sample time together with each new schedule so it never inherits an old tick.
@@ -114,11 +119,12 @@ class HomeViewModel(private val engine: AlarmEngine) : ViewModel() {
             }
         }
 
-    val home = combine(schedule, repository.groups, access, fullScreen, probeDenied) { (plans, now), groups, access, full, denied ->
+    private val base = combine(schedule, repository.groups, access, fullScreen, probeDenied) { (plans, now), groups, access, full, denied ->
         HomeState(plans, access, full, now, denied, groups)
     }
-        .combine(seriesStatus) { screen, status -> screen.copy(seriesStatus = status) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), null)
+    val home = combine(base, seriesStatus, undoProblem) { screen, status, problem ->
+        screen.copy(seriesStatus = status, undoProblem = problem)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), null)
 
     fun refresh(deniedProbe: Boolean = false) {
         fullScreen.value = engine.canShowFullScreen()
@@ -141,7 +147,12 @@ class HomeViewModel(private val engine: AlarmEngine) : ViewModel() {
                 access.value
             }
             is HomeAction.SaveGroup -> repository.saveGroup(action.edit)
-            is HomeAction.UndoSkip -> repository.undoSkip(action.groupId, action.batch)
+            is HomeAction.UndoSkip -> handleUndo(repository.undoSkip(action.groupId, action.batch))
+            is HomeAction.UndoEdit -> handleUndo(repository.undoEdit(action.saved, action.previous))
+            HomeAction.DismissUndoProblem -> {
+                undoProblem.value = null
+                access.value
+            }
             is HomeAction.DeleteGroup -> repository.deleteGroup(action.id)
             is HomeAction.Save -> repository.save(action.alarm)
             is HomeAction.Toggle -> repository.setEnabled(action.id, action.enabled)
@@ -155,6 +166,14 @@ class HomeViewModel(private val engine: AlarmEngine) : ViewModel() {
                 AlarmAccess.Ready
             }
             is HomeAction.MoveProbe -> engine.moveLater(action.at)
+        }
+    }
+
+    private fun handleUndo(result: UndoResult): AlarmAccess = when (result) {
+        is UndoResult.Applied -> result.access
+        is UndoResult.Problem -> {
+            undoProblem.value = result
+            access.value
         }
     }
 

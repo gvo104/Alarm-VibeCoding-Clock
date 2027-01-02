@@ -23,7 +23,9 @@ import com.jover.alarm.core.schedule.Alarm
 import com.jover.alarm.core.schedule.AlarmAccess
 import com.jover.alarm.core.schedule.AlarmEvent
 import com.jover.alarm.core.schedule.AlarmGroup
+import com.jover.alarm.core.schedule.AlarmPlan
 import com.jover.alarm.core.schedule.GroupEdit
+import com.jover.alarm.core.schedule.UndoResult
 import com.jover.alarm.core.schedule.join
 import java.time.Instant
 import java.time.LocalTime
@@ -90,21 +92,43 @@ fun AlarmsScreen(
         notice = null
     }
     var pending by remember { mutableStateOf<Alarm?>(null) }
-    var previous by remember { mutableStateOf<Alarm?>(null) }
+    var previous by remember { mutableStateOf<AlarmPlan?>(null) }
     val currentAction by rememberUpdatedState(onAction)
     val expected = pending
     val saved = state.alarms.find { it.alarm.id == expected?.id }
-    LaunchedEffect(expected, saved, state.access, editing) {
+    // Keep the original plan for the lifetime of the action, even if a later occurrence arrives.
+    LaunchedEffect(expected, saved?.alarm, state.access, editing) {
         if (expected == null || editing != null || state.access != AlarmAccess.Ready) return@LaunchedEffect
         val at = saved?.nextAt ?: return@LaunchedEffect
-        if (saved.alarm != expected && (previous?.enabled != false || saved.alarm.copy(date = null) != expected.copy(date = null))) return@LaunchedEffect
+        val before = previous
+        if (saved.alarm != expected && (before?.alarm?.enabled != false || saved.alarm.copy(date = null) != expected.copy(date = null))) return@LaunchedEffect
         val time = at.atZone(zone).toLocalTime().withSecond(0).withNano(0)
         val answer = messages.showSnackbar("$time · ${nextDetail(state.now, at, zone)}", "Отменить",
             duration = SnackbarDuration.Short)
         pending = null
         if (answer == SnackbarResult.ActionPerformed) {
-            currentAction(previous?.let { HomeAction.Save(it) } ?: HomeAction.Delete(expected.id))
+            currentAction(HomeAction.UndoEdit(saved, before))
         }
+    }
+    if (state.undoProblem == UndoResult.Stale) LaunchedEffect(Unit) {
+        notice = "Отмена недоступна. Время прошло или расписание изменилось"
+        currentAction(HomeAction.DismissUndoProblem)
+    }
+    val silent = state.undoProblem as? UndoResult.Silent
+    if (silent != null) {
+        val dismiss = { onAction(HomeAction.DismissUndoProblem) }
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text("Пропуск остаётся в силе") },
+            text = {
+                Text("У будильника на ${silent.time.withSecond(0).withNano(0)} выключены звук и вибрация. " +
+                    "Включите мелодию или вибрацию, сохраните и снова нажмите «Отменить пропуск».")
+            },
+            confirmButton = {
+                TextButton(onClick = { dismiss(); editing = silent.id }) { Text("Настроить") }
+            },
+            dismissButton = { TextButton(onClick = dismiss) { Text("Закрыть") } },
+        )
     }
     if (editing == null) Surface(Modifier.fillMaxSize(), color = colors.background) {
         BoxWithConstraints(Modifier.safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
@@ -161,7 +185,7 @@ fun AlarmsScreen(
                                 toggleAlarm = { alarm, enabled ->
                                     if (enabled && !alarm.settings.audible) editing = alarm.id
                                     else {
-                                        previous = alarm
+                                        previous = state.alarms.find { it.alarm.id == alarm.id }
                                         pending = alarm.copy(enabled = enabled).takeIf { enabled && group.enabled }
                                         onAction(HomeAction.Toggle(alarm.id, enabled))
                                     }
@@ -203,7 +227,7 @@ fun AlarmsScreen(
                                 onCheckedChange = {
                                     if (it && !alarm.settings.audible) editing = alarm.id
                                     else {
-                                        previous = alarm
+                                        previous = plan
                                         pending = if (it) alarm.copy(enabled = true) else null
                                         onAction(HomeAction.Toggle(alarm.id, it))
                                     }
@@ -258,7 +282,7 @@ fun AlarmsScreen(
             onClose = { editing = null },
             onSave = {
                 editing = null
-                previous = alarm.takeIf { id.isNotEmpty() }
+                previous = state.alarms.find { plan -> plan.alarm.id == it.id }
                 pending = it.takeIf { a -> a.enabled && state.groups.none { g -> g.id == a.groupId && !g.enabled } }
                 onAction(HomeAction.Save(it))
             },

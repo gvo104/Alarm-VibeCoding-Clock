@@ -55,12 +55,15 @@ fun AlarmEditor(
             kotlinx.coroutines.delay(60_000 - now.toEpochMilli() % 60_000)
         }
     }
-    val next = draft.copy(enabled = true).planAfter(now, zone).nextAt!!
+    val repeatAt = plans.firstOrNull { it.alarm.id == draft.id && it.isRepeat }?.nextAt?.takeIf { it > now }
+    val keepRepeat = repeatAt != null && draft.hasSameSchedule(alarm)
+    val next = if (keepRepeat) checkNotNull(repeatAt) else draft.copy(enabled = true).planAfter(now, zone).nextAt!!
     val date = next.atZone(zone).toLocalDate()
-    val expired = draft.enabled && draft.date != null && date != draft.date
+    val expired = !keepRepeat && draft.enabled && draft.date != null && date != draft.date
     val group = groups.find { it.id == draft.groupId }
     val step = group?.let {
-        val candidate = if (draft == alarm) plans.firstOrNull { it.alarm.id == draft.id } else null
+        val candidate = if (draft.hasSameSchedule(alarm) && draft.groupId == alarm.groupId)
+            plans.firstOrNull { it.alarm.id == draft.id } else null
         it.steps(plans.filterNot { p -> p.alarm.id == draft.id } + (candidate ?: draft.planAfter(now, zone)))[draft.id]
     }
     val error = when {
@@ -87,9 +90,13 @@ fun AlarmEditor(
                 Text(when {
                     !draft.enabled -> "Выключен"
                     group?.enabled == false -> "Группа на паузе"
+                    keepRepeat -> "Повтор в ${next.atZone(zone).toLocalTime().withSecond(0).withNano(0)} · ${nextDetail(now, next, zone)}"
                     expired -> "Время уже прошло"
                     else -> nextDetail(now, next, zone)
                 }, color = colors.onSurfaceVariant)
+                if (repeatAt != null && (!keepRepeat || group?.enabled == false)) {
+                    Text("После сохранения текущий повтор отменится", color = colors.primary)
+                }
                 ScheduleFields(draft.days, if (showLabel) draft.date ?: date else null) { days, chosen ->
                     draft = draft.copy(days = days, date = chosen)
                 }

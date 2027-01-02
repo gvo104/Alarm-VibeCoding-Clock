@@ -160,6 +160,80 @@ class AlarmRepositoryTest {
         }
     }
 
+    @Test fun undoEditRestoresExactRepeatAndRejectsLateOrStaleUndo() = runBlocking {
+        val group = AlarmGroup("Работа", cascade = true, settings = RingSettings(limit = 1))
+        val first = seven.join(group)
+        val later = Alarm(LocalTime.of(7, 20)).join(group)
+        open(sunday).use { repo ->
+            repo.saveGroup(GroupEdit(group))
+            repo.save(first)
+            repo.save(later)
+        }
+        val now = sunday.plusSeconds(3607)
+        val (before, saved) = open(now).use { repo ->
+            repo.repeat(repo.deliver(first), true)
+            val repeat = repo.find(first.id)!!
+            assertNotNull(repeat.step)
+            assertFalse(repeat.repeats.canSnooze(repeat.alarm.settings))
+            repo.save(first.copy(label = "Новая подпись"))
+            assertEquals(repeat.nextAt, repo.find(first.id)!!.nextAt)
+            val changed = first.copy(time = LocalTime.of(8, 0))
+            repo.save(changed)
+            val edited = repo.find(first.id)!!
+            assertEquals(UndoResult.Applied(AlarmAccess.Ready), repo.undoEdit(edited, repeat))
+            assertEquals(repeat, repo.find(first.id))
+            assertTrue(repeat.event in scheduled)
+            assertFalse(edited.event in scheduled)
+            repo.save(changed)
+            repo.save(changed.copy(label = "Другая правка"))
+            assertEquals(UndoResult.Stale, repo.undoEdit(edited, repeat))
+            assertEquals("Другая правка", repo.find(first.id)!!.alarm.label)
+            repo.save(changed)
+            repeat to edited
+        }
+        open(before.nextAt!!).use { repo ->
+            assertEquals(UndoResult.Stale, repo.undoEdit(saved, before))
+            assertEquals(saved, repo.find(first.id))
+            assertTrue(saved.event in scheduled)
+            assertFalse(before.event in scheduled)
+        }
+    }
+
+    @Test fun undoSkipRejectsEntireBatchIfOneAlarmWouldBeSilent() = runBlocking {
+        val work = AlarmGroup("Работа")
+        val first = seven.join(work)
+        val other = Alarm(LocalTime.of(7, 10)).join(work)
+        val last = Alarm(LocalTime.of(7, 20)).join(work).copy(
+            personal = setOf(Field.VIBRATION), settings = RingSettings(vibration = Vibration.OFF),
+        )
+        open(sunday).use { repo ->
+            repo.saveGroup(GroupEdit(work))
+            for (alarm in listOf(first, other, last)) repo.save(alarm)
+        }
+        open(sunday.plusSeconds(3600)).use { repo ->
+            val ring = repo.deliver(first)
+            val batch = ring.event!!.at
+            assertTrue(repo.skip(ring, repo.following(ring).targets))
+            val quiet = work.copy(settings = RingSettings(tone = "silent"))
+            repo.saveGroup(GroupEdit(quiet))
+            val skipped = repo.plans.first()
+            val conflict = UndoResult.Silent(last.id, last.time)
+            assertEquals(conflict, repo.undoSkip(work.id, batch))
+            assertEquals(skipped, repo.plans.first())
+            assertTrue(scheduled.isEmpty())
+            repo.saveGroup(GroupEdit(quiet.copy(enabled = false)))
+            assertEquals(conflict, repo.undoSkip(work.id, batch))
+            assertTrue(repo.plans.first().none { it.alarm.enabled })
+            repo.saveGroup(GroupEdit(work.copy(enabled = false)))
+            assertEquals(UndoResult.Applied(AlarmAccess.Ready), repo.undoSkip(work.id, batch))
+            assertTrue(scheduled.isEmpty())
+            assertNotNull(repo.find(last.id)!!.pausedAt)
+            repo.saveGroup(GroupEdit(work))
+            assertEquals(setOf(other.id, last.id), scheduled.map { it.id }.toSet())
+            assertTrue(repo.find(last.id)!!.alarm.settings.audible)
+        }
+    }
+
     @Test fun daySkipAndUndoIncludePendingRepeat() = runBlocking {
         val work = AlarmGroup("Работа")
         val first = seven.join(work)

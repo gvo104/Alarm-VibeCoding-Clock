@@ -6,6 +6,7 @@ import androidx.room.withTransaction
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalTime
 import java.time.ZoneId
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.*
@@ -14,6 +15,13 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class PendingRing(val plan: AlarmPlan, val endsAt: Long?)
+
+sealed interface UndoResult {
+    data class Applied(val access: AlarmAccess) : UndoResult
+    sealed interface Problem : UndoResult
+    data object Stale : Problem
+    data class Silent(val id: String, val time: LocalTime) : Problem
+}
 
 enum class AlarmAccess { Ready, NotificationsDisabled, ExactAlarmsDisabled }
 
@@ -52,6 +60,28 @@ class AlarmRepository private constructor(
         val old = lookup(alarm.id)
         val group = alarm.groupId?.let { dao.group(it) ?: return@change AlarmAccess.Ready }
         replace(old, reconcile(old, alarm, group))
+    }
+
+    // The snackbar belongs to one exact edit. Never recreate an expired or superseded event.
+    suspend fun undoEdit(saved: AlarmPlan, previous: AlarmPlan?): UndoResult = change {
+        val now = clock.instant()
+        val id = saved.alarm.id
+        if (saved.nextAt == null || saved.nextAt <= now || lookup(id) != saved) return@change UndoResult.Stale
+        if (previous == null) {
+            remove(saved)
+            return@change UndoResult.Applied(AlarmAccess.Ready)
+        }
+        val alarm = previous.alarm
+        val at = previous.nextAt ?: previous.pausedAt
+        if (alarm.id != id || (at != null && at <= now)) return@change UndoResult.Stale
+        val group = alarm.groupId?.let { dao.group(it) ?: return@change UndoResult.Stale }
+        if (alarm.enabled && (!alarm.settings.audible || (group?.enabled == false) != (previous.pausedAt != null))) {
+            return@change UndoResult.Stale
+        }
+        if (group != null && alarm.settings.inherit(group.settings, alarm.personal) != alarm.settings) {
+            return@change UndoResult.Stale
+        }
+        UndoResult.Applied(replace(saved, reconcile(previous, alarm, group, now)))
     }
 
     // Null means the displayed preview has become stale. Never create unreviewed dates.
@@ -98,9 +128,7 @@ class AlarmRepository private constructor(
             settings = draft.settings.inherit(group.settings, draft.personal),
         )
         require(!alarm.enabled || alarm.settings.audible)
-        val sameSchedule = old != null && old.alarm.time == alarm.time && old.alarm.date == alarm.date &&
-            old.alarm.days == alarm.days && old.alarm.enabled == alarm.enabled
-        var plan = if (old != null && sameSchedule) {
+        var plan = if (old != null && old.alarm.hasSameSchedule(alarm)) {
             old.copy(
                 alarm = alarm,
                 step = old.step.takeIf { group?.cascade == true && old.alarm.groupId == group.id },
@@ -182,6 +210,11 @@ class AlarmRepository private constructor(
 
     suspend fun delete(id: String) = change {
         val old = lookup(id) ?: return@change
+        remove(old)
+    }
+
+    private suspend fun remove(old: AlarmPlan) {
+        val id = old.alarm.id
         database.withTransaction { dao.delete(id); dao.discard(id) }
         old.event?.let(scheduler::cancel)
     }
@@ -297,22 +330,24 @@ class AlarmRepository private constructor(
         true
     }
 
-    suspend fun undoSkip(groupId: String, batch: Long): AlarmAccess = change {
-        val group = dao.group(groupId) ?: return@change AlarmAccess.Ready
+    suspend fun undoSkip(groupId: String, batch: Long): UndoResult = change {
+        val group = dao.group(groupId) ?: return@change UndoResult.Stale
         val now = clock.instant()
+        // Validate the entire batch before writing any rows or scheduling any events.
         val changes = dao.members(groupId).mapNotNull { row ->
             val old = row.plan()
-            val skip = old.skipped?.takeIf { it.batch == batch } ?: return@mapNotNull null
+            val skip = old.skipped?.takeIf { it.batch == batch && it.at > now.toEpochMilli() }
+                ?: return@mapNotNull null
             val at = Instant.ofEpochMilli(skip.at)
-            val restored = when {
-                at <= now -> old.copy(skipped = null)
-                !group.enabled -> AlarmPlan(old.alarm.copy(enabled = true), null, pausedAt = at)
-                else -> AlarmPlan(old.alarm.copy(enabled = true), at, skip.repeats,
-                    step = skip.step.takeIf { group.cascade })
-            }
-            old to restored
+            val alarm = old.alarm
+            val settings = alarm.settings.inherit(group.settings, alarm.personal)
+            if (!settings.audible) return@change UndoResult.Silent(alarm.id, alarm.time)
+            val restored = AlarmPlan(alarm.copy(enabled = true, settings = settings), at, skip.repeats,
+                step = skip.step, lastDay = old.lastDay)
+            old to reconcile(restored, restored.alarm, group, now)
         }
-        commitGroup(changes) {}
+        if (changes.isEmpty()) return@change UndoResult.Stale
+        UndoResult.Applied(commitGroup(changes) {})
     }
 
     suspend fun restore(
