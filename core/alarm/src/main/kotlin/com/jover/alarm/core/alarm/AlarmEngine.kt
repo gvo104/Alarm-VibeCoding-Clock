@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.Intent
 import android.os.Build
 import com.jover.alarm.core.schedule.AlarmAccess
 import com.jover.alarm.core.schedule.AlarmEvent
@@ -34,6 +35,7 @@ sealed interface AlarmState {
         val group: String?,
         val schedule: RingSchedule = RingSchedule(),
         val waiting: List<String> = emptyList(),
+        val endsAt: Long? = null,
     ) : AlarmState {
         val event = checkNotNull(plan.event)
         val at get() = event.at
@@ -48,8 +50,10 @@ class AlarmEngine(
 ) {
     private val notifications = app.getSystemService(NotificationManager::class.java)
     private val scheduler = AndroidAlarmScheduler(app, home)
-    val repository = AlarmRepository.open(app, scheduler)
+    val repository = AlarmRepository.open(app, scheduler, directBoot = true)
     private val probeEdits = Mutex()
+    private val clockRevision = MutableStateFlow(0L)
+    val timeChanges = clockRevision.asStateFlow()
     private val ringing = MutableStateFlow<AlarmState.Ringing?>(null)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -70,11 +74,16 @@ class AlarmEngine(
             ?: probe?.let { AlarmState.Scheduled(it.at) } ?: AlarmState.Idle
     }.stateIn(scope, SharingStarted.Eagerly, AlarmState.Idle)
 
-    init {
+    internal fun ensureChannel() {
+        if (notifications.getNotificationChannel(CHANNEL) != null) return
         val channel = NotificationChannel(CHANNEL, app.getString(R.string.alarm_channel), NotificationManager.IMPORTANCE_HIGH)
         channel.setSound(null, null)
         channel.enableVibration(false)
         notifications.createNotificationChannel(channel)
+    }
+
+    init {
+        ensureChannel()
         repository.groups.onEach { groups ->
             val active = ringing.value ?: return@onEach
             val id = active.plan.alarm.groupId ?: return@onEach
@@ -86,6 +95,22 @@ class AlarmEngine(
         Build.VERSION.SDK_INT < 34 || notifications.canUseFullScreenIntent()
 
     fun access() = scheduler.access()
+
+    suspend fun restore(action: String? = null): AlarmAccess = probeEdits.withLock {
+        val access = repository.restore(
+            clockChanged = action == Intent.ACTION_TIME_CHANGED,
+            resubmitDue = true,
+            relativeId = PROBE,
+        )
+        if (action == Intent.ACTION_TIME_CHANGED || action == Intent.ACTION_TIMEZONE_CHANGED) {
+            clockRevision.update { it + 1 }
+        }
+        // Boot receivers only schedule alarms. Android launches the playback service on delivery.
+        if (ringing.value == null && repository.pending().isNotEmpty()) {
+            scheduler.schedule(AlarmEvent(RECOVER, System.currentTimeMillis() + 1000))
+        }
+        access
+    }
 
     suspend fun schedule(): AlarmAccess = probeEdits.withLock {
         if (ringing.value != null || repository.find(PROBE)?.event != null) return AlarmAccess.Ready
@@ -116,13 +141,18 @@ class AlarmEngine(
         }
     }
 
-    internal suspend fun begin(event: AlarmEvent): AlarmState.Ringing? = probeEdits.withLock {
-        val plan = repository.consumePlan(event) ?: return null
+    internal suspend fun begin(event: AlarmEvent) = probeEdits.withLock {
+        repository.consumePlan(event, enqueue = true)
+    }
+
+    internal suspend fun pending() = repository.pending().map { describe(it.plan).copy(endsAt = it.endsAt) }
+
+    private suspend fun describe(plan: AlarmPlan): AlarmState.Ringing {
         val alarm = plan.alarm
         val group = alarm.groupId?.let { repository.group(it) }
         val title = if (alarm.id == PROBE) app.getString(R.string.alarm_notification)
-        else listOfNotNull(group?.name, alarm.label.takeIf { it.isNotBlank() }).joinToString(" · ").ifBlank { app.getString(R.string.alarm_default) }
-        AlarmState.Ringing(plan, title, group?.name)
+        else listOfNotNull(group?.name?.takeIf { it.isNotBlank() }, alarm.label.takeIf { it.isNotBlank() }).joinToString(" · ").ifBlank { app.getString(R.string.alarm_default) }
+        return AlarmState.Ringing(plan, title, group?.name?.takeIf { it.isNotBlank() })
     }
 
     internal fun present(ring: AlarmState.Ringing?) {
@@ -131,6 +161,7 @@ class AlarmEngine(
 
     companion object {
         internal const val CHANNEL = "alarms"
+        internal const val RECOVER = "recover-queue"
         const val PROBE = "probe"
         private const val TEST_DELAY_MS = 120_000L
     }

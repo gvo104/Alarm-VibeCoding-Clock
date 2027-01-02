@@ -7,6 +7,7 @@
         android:theme="@style/Theme.JoverAlarm">
         <activity
             android:name=".RingingActivity"
+            android:directBootAware="true"
             android:excludeFromRecents="true"
             android:taskAffinity="com.jover.alarm.ringing"
             android:exported="false"

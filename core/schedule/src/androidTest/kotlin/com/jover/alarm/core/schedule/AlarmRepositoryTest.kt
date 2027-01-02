@@ -180,6 +180,124 @@ class AlarmRepositoryTest {
         }
     }
 
+    @Test fun lockedMirrorOmitsPrivateFieldsAndMergesOnlyScheduleChanges() = runBlocking {
+        val device = context.createDeviceProtectedStorageContext()
+        val group = AlarmGroup("Личное")
+        val own = seven.copy(settings = RingSettings(tone = "file:///private", toneName = "Песня"))
+            .join(group, keepOwn = true)
+        val state = ScheduleState(zone = "UTC", wall = sunday.toEpochMilli(), elapsed = 1200, boot = 1)
+        var unlocked = true
+        try {
+            AlarmStorage(context, file, true) { unlocked }.use { store ->
+                store.prepare()
+                val primary = store.database.alarms()
+                primary.saveGroup(group)
+                primary.save(own.planAfter(sunday, UTC).row())
+                primary.save(Alarm(LocalTime.NOON, enabled = false).planAfter(sunday, UTC).row())
+                store.checkpoint(state)
+                unlocked = false
+                store.prepare()
+                val boot = store.database.alarms()
+                assertTrue(device.getDatabasePath(file).exists())
+                val row = boot.all().single()
+                assertEquals("", row.label)
+                assertEquals("", boot.groups().first().single().name)
+                assertEquals("default", row.settings!!.tone)
+                assertEquals("", row.settings!!.toneName)
+                boot.save(row.copy(nextAt = null, enabled = false))
+                store.checkpoint(state)
+            }
+            AlarmStorage(context, file, true) { true }.use { store ->
+                store.prepare()
+                val rows = store.database.alarms().all()
+                assertEquals(2, rows.size)
+                assertEquals(own.copy(enabled = false), rows.single { it.id == own.id }.plan().alarm)
+            }
+        } finally {
+            device.deleteDatabase(file)
+        }
+        Unit
+    }
+
+    @Test fun activeAndWaitingSurviveReopenWithRemainingDuration() = runBlocking {
+        val other = Alarm(seven.time, label = "Второй")
+        val at = sunday.plusSeconds(3600)
+        open(sunday).use { repo ->
+            repo.save(seven)
+            repo.save(other)
+        }
+        open(at).use { repo ->
+            val event = repo.find(seven.id)!!.event!!
+            repo.consumePlan(event, enqueue = true)
+            repo.started(event)
+            repo.consumePlan(repo.find(other.id)!!.event!!, enqueue = true)
+        }
+        open(at.plusSeconds(20)).use { repo ->
+            val queue = repo.pending()
+            assertEquals(listOf(seven, other), queue.map { it.plan.alarm })
+            assertEquals(at.plusSeconds(120).toEpochMilli(), queue.first().endsAt)
+            assertNull(queue.last().endsAt)
+            repo.finish(queue.first().plan.event!!)
+        }
+        open(at.plusSeconds(35)).use { repo ->
+            val next = repo.pending().single()
+            assertEquals(other, next.plan.alarm)
+            repo.repeat(next.plan, true)
+            assertTrue(repo.pending().isEmpty())
+            assertTrue(repo.find(other.id)!!.isRepeat)
+        }
+    }
+
+    @Test fun recoveryDropsExpiredPlaybackAndPausedGroup() = runBlocking {
+        val group = AlarmGroup("Работа")
+        val other = Alarm(seven.time).join(group)
+        val at = sunday.plusSeconds(3600)
+        open(sunday).use { repo ->
+            repo.saveGroup(GroupEdit(group))
+            repo.save(seven)
+            repo.save(other)
+        }
+        open(at).use { repo ->
+            for (alarm in listOf(seven, other)) {
+                val event = repo.find(alarm.id)!!.event!!
+                repo.consumePlan(event, enqueue = true)
+                if (alarm == seven) repo.started(event)
+            }
+        }
+        open(at.plusSeconds(121)).use { repo ->
+            assertEquals(other, repo.pending().single().plan.alarm)
+            repo.saveGroup(GroupEdit(group.copy(enabled = false)))
+            repo.saveGroup(GroupEdit(group))
+            assertTrue(repo.pending().isEmpty())
+        }
+    }
+
+    @Test fun restoreImmediatelyAfterBootKeepsEventKeyAndDoesNotDuplicate() = runBlocking {
+        open(sunday).use { it.save(seven) }
+        val original = scheduled.single()
+        scheduled.clear()
+        open(sunday.plusSeconds(3620)).use { repo ->
+            repo.restore(resubmitDue = true)
+            repo.restore(resubmitDue = true)
+            assertEquals(original, scheduled.single())
+            assertNotNull(repo.consumePlan(original))
+            repo.restore(resubmitDue = true)
+            assertTrue(scheduled.isEmpty())
+        }
+    }
+
+    @Test fun switchZonePreservesDateAndRetiresOldIntent() = runBlocking {
+        open(sunday).use { it.save(seven) }
+        val original = scheduled.single()
+        AlarmRepository.open(context, scheduler, file, Clock.fixed(sunday, UTC), { java.time.ZoneId.of("America/New_York") }).use { repo ->
+            repo.restore()
+            assertEquals(sunday.plusSeconds(6 * 3600).toEpochMilli(), scheduled.single().at)
+            assertFalse(original in scheduled)
+            repo.restore()
+            assertEquals(1, scheduled.size)
+        }
+    }
+
     @Test fun groupPauseExceptionsCopyAndRemoval() = runBlocking {
         val work = AlarmGroup("Работа")
         val study = AlarmGroup("Учёба")

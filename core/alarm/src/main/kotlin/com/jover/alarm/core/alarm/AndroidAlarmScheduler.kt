@@ -36,7 +36,7 @@ internal class AndroidAlarmScheduler(
             app, 0, AlarmService.intent(app, event), PendingIntent.FLAG_IMMUTABLE,
         )
         return try {
-            manager.setAlarmClock(AlarmManager.AlarmClockInfo(event.at, show), operation)
+            manager.setAlarmClock(AlarmManager.AlarmClockInfo(maxOf(event.at, System.currentTimeMillis() + 100), show), operation)
             AlarmAccess.Ready
         } catch (_: SecurityException) {
             operation.cancel()

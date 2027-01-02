@@ -1,17 +1,19 @@
 package com.jover.alarm.core.schedule
 
 import android.content.Context
-import androidx.room.Room
+import android.os.SystemClock
 import androidx.room.withTransaction
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+data class PendingRing(val plan: AlarmPlan, val endsAt: Long?)
 
 enum class AlarmAccess { Ready, NotificationsDisabled, ExactAlarmsDisabled }
 
@@ -22,24 +24,32 @@ interface AlarmScheduler {
 
 // One owner per database. Serialize edits with deliveries, including their AlarmManager calls.
 class AlarmRepository private constructor(
-    private val database: AlarmDatabase,
+    private val storage: AlarmStorage,
     private val scheduler: AlarmScheduler,
     private val clock: Clock,
     private val zone: () -> ZoneId,
 ) : AutoCloseable {
-    private val dao = database.alarms()
+    private val database get() = storage.database
+    private val dao get() = database.alarms()
     private val mutex = Mutex()
 
-    val groups = dao.groups()
-    suspend fun group(id: String) = dao.group(id)
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun <T> observe(query: (AlarmDao) -> Flow<T>) = flow {
+        mutex.withLock { storage.prepare() }
+        emitAll(storage.current.filterNotNull().flatMapLatest { query(it.alarms()) })
+    }
 
-    val plans = dao.observe().map { rows -> rows.map(AlarmRow::plan) }
+    val groups = observe { it.groups() }
+    suspend fun group(id: String) = mutex.withLock { storage.prepare(); dao.group(id) }
+
+    val plans = observe { it.observe() }.map { rows -> rows.map(AlarmRow::plan) }
     val nearest = plans.map { list -> list.mapNotNull { it.event }.minByOrNull { it.at } }
 
-    suspend fun find(id: String): AlarmPlan? = dao.find(id)?.plan()
+    suspend fun find(id: String): AlarmPlan? = mutex.withLock { storage.prepare(); lookup(id) }
+    private suspend fun lookup(id: String): AlarmPlan? = dao.find(id)?.plan()
 
     suspend fun save(alarm: Alarm): AlarmAccess = change {
-        val old = find(alarm.id)
+        val old = lookup(alarm.id)
         val group = alarm.groupId?.let { dao.group(it) ?: return@change AlarmAccess.Ready }
         replace(old, reconcile(old, alarm, group))
     }
@@ -70,7 +80,7 @@ class AlarmRepository private constructor(
     }
 
     suspend fun setEnabled(id: String, enabled: Boolean): AlarmAccess = change {
-        val old = find(id) ?: return@change AlarmAccess.Ready
+        val old = lookup(id) ?: return@change AlarmAccess.Ready
         if (old.alarm.enabled == enabled) return@change AlarmAccess.Ready
         val group = old.alarm.groupId?.let { dao.group(it) }
         replace(old, reconcile(old, old.alarm.copy(enabled = enabled), group))
@@ -122,12 +132,15 @@ class AlarmRepository private constructor(
             if (old.alarm.id in edit.removals) old to detach(old)
             else old to reconcile(old, old.alarm, group)
         } + edit.additions.mapNotNull { id ->
-            val old = find(id) ?: return@mapNotNull null
+            val old = lookup(id) ?: return@mapNotNull null
             if (old.alarm.groupId == group.id) return@mapNotNull null
             val joined = old.alarm.join(group, edit.keepOwn)
             old to reconcile(old, joined, group)
         }
-        commitGroup(changes) { dao.saveGroup(group) }
+        commitGroup(changes) {
+            dao.saveGroup(group)
+            if (!group.enabled) dao.discardGroup(group.id)
+        }
     }
 
     private fun detach(old: AlarmPlan): AlarmPlan {
@@ -137,7 +150,7 @@ class AlarmRepository private constructor(
 
     suspend fun deleteGroup(id: String): AlarmAccess = change {
         val changes = dao.members(id).map { row -> row.plan().let { it to detach(it) } }
-        commitGroup(changes) { dao.deleteGroup(id) }
+        commitGroup(changes) { dao.discardGroup(id); dao.deleteGroup(id) }
     }
 
     private suspend fun commitGroup(
@@ -161,31 +174,45 @@ class AlarmRepository private constructor(
         require(at > clock.millis())
         val instant = Instant.ofEpochMilli(at)
         val alarm = Alarm(id = id, time = instant.atZone(zone()).toLocalTime())
-        replace(find(id), AlarmPlan(alarm, instant))
+        replace(lookup(id), AlarmPlan(alarm, instant))
     }
 
     suspend fun delete(id: String) = change {
-        val old = find(id) ?: return@change
-        dao.delete(id)
+        val old = lookup(id) ?: return@change
+        database.withTransaction { dao.delete(id); dao.discard(id) }
         old.event?.let(scheduler::cancel)
     }
 
     suspend fun consumeAlarm(event: AlarmEvent): Alarm? = consumePlan(event)?.alarm
 
     suspend fun repeat(plan: AlarmPlan, byUser: Boolean): AlarmAccess? = change {
-        val s = plan.alarm.settings
-        val counts = plan.repeats.advance(s, byUser) ?: return@change null
-        val old = find(plan.alarm.id) ?: return@change null
-        if (old.alarm.copy(enabled = true) != plan.alarm) return@change null
-        if (plan.alarm.groupId?.let { dao.group(it)?.enabled } == false) return@change null
-        val next = clock.instant().plusSeconds(s.minutes * 60L)
-        // A scheduled occurrence has priority over a later repeat.
-        if (old.nextAt != null && old.nextAt <= next) return@change null
-        replace(old, AlarmPlan(plan.alarm, next, counts, step = plan.step))
+        val event = checkNotNull(plan.event)
+        val old = lookup(event.id)
+        val next = old?.let { repeatPlan(it, plan, byUser) }
+        database.withTransaction {
+            dao.complete(event.id, event.at)
+            if (next != null) dao.save(next.row())
+        }
+        next?.let { sync(old, it) }
     }
 
-    suspend fun consumePlan(event: AlarmEvent): AlarmPlan? = change {
-        val current = find(event.id) ?: return@change null
+    private suspend fun repeatPlan(old: AlarmPlan, plan: AlarmPlan, byUser: Boolean): AlarmPlan? {
+        // Unlock may have restored a private label and melody since the alarm started.
+        if (!old.alarm.enabled && old.alarm.days.isNotEmpty()) return null
+        val alarm = old.alarm.copy(enabled = true)
+        val s = alarm.settings
+        val counts = plan.repeats.advance(s, byUser) ?: return null
+        if (alarm.time != plan.alarm.time || alarm.days != plan.alarm.days || alarm.date != plan.alarm.date ||
+            alarm.groupId != plan.alarm.groupId) return null
+        if (alarm.groupId?.let { dao.group(it)?.enabled } == false) return null
+        val next = clock.instant().plusSeconds(s.minutes * 60L)
+        // A scheduled occurrence has priority over a later repeat.
+        if (old.nextAt != null && old.nextAt <= next) return null
+        return AlarmPlan(alarm, next, counts, step = plan.step, lastDay = old.lastDay)
+    }
+
+    suspend fun consumePlan(event: AlarmEvent, enqueue: Boolean = false): AlarmPlan? = change {
+        val current = lookup(event.id) ?: return@change null
         val now = clock.instant()
         if (current.event != event || now.toEpochMilli() < event.at) return@change null
         val group = current.alarm.groupId?.let { dao.group(it) }
@@ -199,8 +226,12 @@ class AlarmRepository private constructor(
         val lead = batch.minWith(compareBy({ it.isRepeat }, { it.alarm.id }))
         val steps = group?.steps(members).orEmpty()
         val step = steps[lead.alarm.id]
-        val changes = batch.map { it to it.afterDelivery(now, zone()) }
+        val changes = batch.map { plan ->
+            val day = if (plan.isRepeat) plan.lastDay else plan.nextAt!!.atZone(zone()).toLocalDate().toEpochDay()
+            plan to plan.afterDelivery(now, zone()).copy(lastDay = day)
+        }
         commitGroup(changes) {
+            if (enqueue) dao.enqueue(Delivery(lead.alarm.id, lead.event!!.at, lead.alarm.groupId, lead.repeats, step))
             if (step != null) {
                 for (member in members) {
                     val frozen = steps[member.alarm.id] ?: continue
@@ -211,6 +242,37 @@ class AlarmRepository private constructor(
             }
         }
         lead.copy(step = step)
+    }
+
+    suspend fun started(event: AlarmEvent) = change {
+        dao.start(event.id, event.at, clock.millis())
+    }
+
+    suspend fun finish(event: AlarmEvent) = change {
+        dao.complete(event.id, event.at)
+    }
+
+    suspend fun pending(): List<PendingRing> = inStore {
+        val now = clock.millis()
+        val entries = dao.deliveries()
+        val active = entries.mapNotNull { item ->
+            val alarm = lookup(item.id)?.alarm
+            val invalid = alarm == null || alarm.groupId != item.groupId ||
+                (!alarm.enabled && alarm.days.isNotEmpty()) ||
+                item.groupId?.let { dao.group(it)?.enabled != true } == true
+            val seconds = alarm?.settings?.seconds ?: 0
+            val end = item.startedAt?.takeIf { seconds > 0 }?.plus(seconds * 1000L)
+            if (alarm == null || invalid || item.at > now || now - item.at >= MAX_RECOVERY.toMillis() ||
+                (end != null && end <= now)) {
+                dao.complete(item.id, item.at)
+                return@mapNotNull null
+            }
+            val plan = AlarmPlan(alarm.copy(enabled = true), Instant.ofEpochMilli(item.at),
+                item.repeats, step = item.step)
+            PendingRing(plan, end)
+        }
+        if (entries.size != active.size) storage.checkpoint(snapshot())
+        active
     }
 
     // Reject a stale hold rather than skipping a different set of alarms.
@@ -228,7 +290,7 @@ class AlarmRepository private constructor(
             val through = if (ring.step == null) endOfDay else at
             plan to plan.afterDelivery(through, zone).copy(skipped = skipped)
         }
-        commitGroup(changes) {}
+        commitGroup(changes) { dao.complete(ring.alarm.id, ring.event!!.at) }
         true
     }
 
@@ -250,33 +312,53 @@ class AlarmRepository private constructor(
         commitGroup(changes) {}
     }
 
-    // Do not advance an event that Android may already be delivering on a cold start.
-    suspend fun restore(): AlarmAccess = change {
+    suspend fun restore(
+        clockChanged: Boolean = false,
+        resubmitDue: Boolean = false,
+        relativeId: String? = null,
+    ): AlarmAccess = change {
         val now = clock.instant()
-        var access = AlarmAccess.Ready
-        for (row in dao.expiredPaused(now.toEpochMilli())) {
-            val plan = row.plan()
-            val group = plan.alarm.groupId?.let { dao.group(it) }
-            dao.save(reconcile(plan, plan.alarm, group).row())
-        }
-        for (row in dao.active()) {
-            val plan = row.plan()
-            val event = checkNotNull(plan.event)
-            val result = when {
-                expired(event, now) -> replace(plan, plan.afterDelivery(now, zone()))
-                event.at > now.toEpochMilli() -> scheduler.schedule(event)
-                else -> continue
+        val previous = dao.state()
+        val current = snapshot()
+        val adjustment = ClockChange(previous, current, clockChanged)
+        val changes = dao.all().map { row ->
+            val old = row.plan()
+            val plan = adjustment.update(old, row.id == relativeId)
+            val next = when {
+                plan.pausedAt != null && plan.pausedAt <= now ->
+                    reconcile(plan, plan.alarm, plan.alarm.groupId?.let { dao.group(it) })
+                plan.event?.let { expired(it, now) } == true -> plan.afterDelivery(now, zone())
+                else -> plan
             }
+            old to next
+        }
+        database.withTransaction {
+            for ((old, plan) in changes) if (plan != old) dao.save(plan.row())
+            dao.saveState(current.copy(lockedChanges = storage.locked))
+        }
+        var access = AlarmAccess.Ready
+        for ((old, plan) in changes) {
+            old.event?.takeIf { it != plan.event }?.let(scheduler::cancel)
+            val next = plan.event ?: continue
+            // A normal foreground refresh can race a delivery already on its way.
+            if (next.at <= now.toEpochMilli() && !resubmitDue && next == old.event) continue
+            val result = scheduler.schedule(next)
             if (result != AlarmAccess.Ready) access = result
         }
         access
     }
 
+    private fun snapshot() = ScheduleState(zone = zone().id, wall = clock.millis(),
+        elapsed = SystemClock.elapsedRealtime(), boot = storage.bootNumber)
+
     private fun expired(event: AlarmEvent, now: Instant) =
         now.toEpochMilli() - event.at >= DELIVERY_WINDOW.toMillis()
 
     private suspend fun replace(old: AlarmPlan?, updated: AlarmPlan): AlarmAccess {
-        dao.save(updated.row())
+        database.withTransaction {
+            dao.save(updated.row())
+            if (!updated.alarm.enabled) dao.discard(updated.alarm.id)
+        }
         return sync(old, updated)
     }
 
@@ -286,14 +368,24 @@ class AlarmRepository private constructor(
         return next?.let(scheduler::schedule) ?: AlarmAccess.Ready
     }
 
-    private suspend fun <T> change(action: suspend () -> T): T = mutex.withLock {
-        // Once an edit starts, leaving the screen must not split the database and system updates.
-        withContext(NonCancellable) { action() }
+    private suspend fun <T> change(action: suspend () -> T): T = inStore {
+        val result = action()
+        storage.checkpoint(snapshot())
+        result
     }
 
-    override fun close() = database.close()
+    private suspend fun <T> inStore(action: suspend () -> T): T = mutex.withLock {
+        // Once an edit starts, leaving the screen must not split the database and system updates.
+        withContext(NonCancellable) {
+            storage.prepare()
+            action()
+        }
+    }
+
+    override fun close() = storage.close()
 
     companion object {
+        private val MAX_RECOVERY = Duration.ofMinutes(30)
         private val DELIVERY_WINDOW = Duration.ofMinutes(2)
 
         fun open(
@@ -302,8 +394,9 @@ class AlarmRepository private constructor(
             name: String = "alarms.db",
             clock: Clock = Clock.systemUTC(),
             zone: () -> ZoneId = { ZoneId.systemDefault() },
+            directBoot: Boolean = false,
         ) = AlarmRepository(
-            Room.databaseBuilder(context.applicationContext, AlarmDatabase::class.java, name).build(),
+            AlarmStorage(context.applicationContext, name, directBoot),
             scheduler, clock, zone,
         )
     }
