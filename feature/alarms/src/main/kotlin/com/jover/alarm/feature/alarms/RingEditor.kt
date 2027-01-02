@@ -100,9 +100,34 @@ internal fun Section(title: String, body: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
+internal fun PersonalRingEditor(
+    settings: RingSettings,
+    group: AlarmGroup?,
+    own: Set<Field>,
+    change: (RingSettings, Set<Field>) -> Unit,
+) {
+    RingEditor(settings, source = { field ->
+        group?.let {
+            val personal = field.hasOverride(own)
+            Source(if (personal) "Своё · вернуть общее" else "Как в группе", highlighted = personal) {
+                val fields = if (personal) own - field.settingFields() else own + field.settingFields()
+                change(settings.inherit(group.settings, fields), fields)
+            }
+        }
+    }, cascade = group?.cascade == true) { field, updated ->
+        change(updated, own + field.settingFields())
+    }
+}
+
+// Keep older, independently stored fade and duration overrides readable and reset both together.
+private fun Field.settingFields() = if (this == Field.RAMP) setOf(Field.FADE, Field.RAMP) else setOf(this)
+internal fun Field.hasOverride(own: Set<Field>) = this in own || (this == Field.RAMP && Field.FADE in own)
+
+@Composable
 internal fun RingEditor(
     s: RingSettings,
     source: (Field) -> Source? = { null },
+    cascade: Boolean = false,
     change: (Field, RingSettings) -> Unit,
 ) {
     Section("ЗВОНОК") {
@@ -113,13 +138,15 @@ internal fun RingEditor(
         if (s.seconds == 0) Text("Долгий звонок может разрядить батарею. Для автоповтора задайте длительность.",
             Modifier.padding(14.dp), style = MaterialTheme.typography.bodyMedium)
         if (s.tone != "silent") {
-            ToggleRow("Нарастание", s.fade, source = source(Field.FADE)) { change(Field.FADE, s.copy(fade = it)) }
+            Options(if (cascade) "Нарастание вне каскада" else "Нарастание",
+                if (s.fade) s.fadeSeconds else 0, listOf(0, 5, 10, 15, 20, 30, 60), 1..900, "с",
+                format = { if (it == 0) "Сразу" else "$it с" }, source = source(Field.RAMP)) {
+                change(Field.RAMP, s.copy(fade = it > 0, fadeSeconds = if (it > 0) it else s.fadeSeconds))
+            }
             if (s.fade) {
-                Options("Начальный уровень", s.startPercent, (10..90 step 10).toList(), unit = "%", source = source(Field.START)) {
+                Options(if (cascade) "Старт вне каскада" else "Начальный уровень",
+                    s.startPercent, (10..90 step 10).toList(), unit = "%", source = source(Field.START)) {
                     change(Field.START, s.copy(startPercent = it))
-                }
-                Options("Время нарастания", s.fadeSeconds, listOf(5, 10, 15, 20, 30, 60), 1..900, "с", source = source(Field.RAMP)) {
-                    change(Field.RAMP, s.copy(fadeSeconds = it))
                 }
                 if (s.rampMillis < s.fadeSeconds * 1000L)
                     Text("С учётом длительности · ${s.rampMillis / 1000.0} с", Modifier.padding(14.dp))

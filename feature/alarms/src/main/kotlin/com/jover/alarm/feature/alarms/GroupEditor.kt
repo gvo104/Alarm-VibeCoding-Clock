@@ -14,6 +14,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.jover.alarm.core.designsystem.*
 import com.jover.alarm.core.schedule.*
@@ -100,17 +103,17 @@ internal fun GroupEditor(
                 Section("КАСКАД") {
                     ToggleRow("Каскадный подъём", draft.cascade) { draft = draft.copy(cascade = it) }
                     if (draft.cascade) {
-                        Text("Каждый следующий звонок резче. Первый нарастает за ${draft.firstSeconds} с, последний звучит сразу.",
-                            Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.bodyMedium)
-                        Slider(draft.firstSeconds.toFloat(), { draft = draft.copy(firstSeconds = it.roundToInt()) },
-                            Modifier.padding(horizontal = 14.dp), valueRange = 5f..120f)
+                        CascadeRamp(draft) { draft = draft.copy(firstSeconds = it) }
                         Options("Макс. пауза", draft.gapMinutes, listOf(15, 30, 45, 60, 80, 90, 120), 1..1439, "мин") {
                             draft = draft.copy(gapMinutes = it)
                         }
+                        Text("Звонки с паузой до ${draft.gapMinutes} мин между соседями образуют каскад. Одиночные звонки используют настройки ниже.",
+                            Modifier.padding(start = 14.dp, end = 14.dp, bottom = 16.dp),
+                            color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
-                RingEditor(draft.settings, source = { field ->
-                    val exceptions = included.filter { field in it.personal }
+                RingEditor(draft.settings, cascade = draft.cascade, source = { field ->
+                    val exceptions = included.filter { field.hasOverride(it.personal) }
                     if (exceptions.isEmpty()) null else Source("Свои · ${exceptions.size} из ${included.size}") {
                         dialog = field.name
                     }
@@ -145,13 +148,44 @@ internal fun GroupEditor(
         }
         else -> AlertDialog(onDismissRequest = dismiss, title = { Text("Личные настройки") },
             text = {
-                Text(included.filter { Field.valueOf(dialog) in it.personal }.joinToString("\n") {
+                Text(included.filter { Field.valueOf(dialog).hasOverride(it.personal) }.joinToString("\n") {
                     val value = if (dialog == Field.TONE.name) it.settings.toneName.ifBlank { "Системная" }
                         else it.label.ifBlank { it.days.summary() }
                     "${it.time} · $value"
                 }, Modifier.verticalScroll(rememberScrollState()))
             },
             confirmButton = { TextButton(onClick = dismiss) { Text("Понятно") } })
+    }
+}
+
+@Composable
+private fun CascadeRamp(group: AlarmGroup, change: (Int) -> Unit) {
+    val seconds = group.firstSeconds
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Нарастание первого звонка", Modifier.weight(1f))
+            Text("$seconds с", color = colors.primary, style = MaterialTheme.typography.titleMedium)
+        }
+        Slider(seconds.toFloat(), { change(it.roundToInt()) }, Modifier.semantics {
+            contentDescription = "Нарастание первого звонка"
+            stateDescription = "$seconds с"
+        }, valueRange = 5f..120f)
+        val example = (0..2).joinToString("  →  ") { index ->
+            val playback = CascadeStep(0, index, 3, seconds).applyTo(group.settings)
+            val ms = playback.rampMillis
+            when {
+                ms == 0L -> "сразу"
+                ms % 1000 == 0L -> "${ms / 1000} с"
+                else -> "${ms / 1000},5 с"
+            }
+        }
+        Text("Пример для трёх звонков", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+        Text(example, style = MaterialTheme.typography.titleMedium)
+        if (group.settings.seconds in 1 until seconds * 2) {
+            Text("Нарастание ограничено половиной длительности звонка.",
+                style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+        }
     }
 }
 
