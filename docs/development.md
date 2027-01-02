@@ -147,6 +147,21 @@
 - **Управление звонком.** Запрашиваем [право показывать уведомления](https://developer.android.com/develop/ui/compose/notifications/notification-permission) и отдельно проверяем доступ к [полноэкранному уведомлению](https://developer.android.com/develop/ui/views/notifications/time-sensitive). На разблокированном телефоне Android может показать всплывающее уведомление. Предусматриваем действия в нём. При ограничениях заранее объясняем, какие элементы управления могут быть недоступны.
 - **Системная громкость.** При включённом нарастании плавно повышаем уровень воспроизведения до установленной громкости будильников Android. Системный регулятор не меняем. При остановке отменяем нарастание. Проверяем поведение при нулевой громкости, в режиме «Не беспокоить», при недоступной мелодии и с отключённой вибрацией.
 
+## Локальная подпись APK на Windows
+
+В PowerShell 7 из корня проекта собери release и запусти [скрипт подписи](../tools/Sign-Release.ps1). Пароль не передаётся в Gradle. Для следующей сборки увеличь `versionCode` в [модуле приложения](../app/build.gradle.kts).
+
+```powershell
+$env:JAVA_HOME = 'F:\android\jbr'
+$env:ANDROID_HOME = "$HOME\AppData\Local\Android\Sdk"
+.\gradlew.bat :app:assembleRelease :app:lintRelease testDebugUnitTest
+if ($LASTEXITCODE -eq 0) { .\tools\Sign-Release.ps1 }
+```
+
+Для этого проекта ключ уже создан. Обычный запуск проверяет пакет и выравнивание, подписывает APK через [apksigner](https://developer.android.com/tools/apksigner), проверяет подпись и сохраняет APK и SHA-256 в `%USERPROFILE%\Downloads\JoverAlarm`. Сверь отпечаток сертификата с [отчётом](release.md). Параметр `-InitializeKey` предназначен только для первой инициализации нового проекта. Для подписания предыдущей версии можно передать `-ApkDirectory` с её файлом `app-release-unsigned.apk` и отдельную папку `-OutputDirectory`.
+
+В `%LOCALAPPDATA%\JoverAlarm` находятся `release.p12` с ключом и `release.dpapi` с [паролем под защитой Windows](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/convertfrom-securestring). Для переноса на другой компьютер нужна независимая резервная копия. До смены профиля или переустановки Windows сохрани копию `release.p12` в защищённом хранилище, а пароль отдельно в менеджере паролей. Не передавай их в чат, Git или вместе с APK. Новый ключ не позволит [обновить существующую установку](https://developer.android.com/studio/publish/app-signing).
+
 ## Как проверяем результат
 
 Codex выбирает [сценарии проверки](checks.md) для задачи, запускает автоматические тесты и вручную проходит пользовательский путь на эмуляторе. На этапе 11 повторяет ключевые проверки на физическом телефоне с итоговым APK. Итог и ограничения фиксирует в [прогрессе](progress.md). До проверки надёжности для важных подъёмов оставляем резервный будильник.
