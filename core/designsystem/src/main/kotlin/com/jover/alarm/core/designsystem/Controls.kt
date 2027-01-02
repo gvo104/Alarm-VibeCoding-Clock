@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
@@ -64,16 +65,17 @@ fun AddButton(description: String, onClick: () -> Unit, modifier: Modifier = Mod
 }
 
 @Composable
-fun JoverSwitch(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+fun JoverSwitch(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit, dimmed: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     val position by animateFloatAsState(if (checked) 1f else 0f, label = "thumb")
     Box(
         Modifier.size(52.dp, JoverLayout.touch)
             .semantics { contentDescription = label }
-            .toggleable(checked, role = Role.Switch, onValueChange = onCheckedChange),
+            .toggleable(checked, interactionSource = null, indication = null,
+                role = Role.Switch, onValueChange = onCheckedChange),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.size(52.dp, 28.dp)) {
+        Canvas(Modifier.size(52.dp, 28.dp).alpha(if (dimmed) 0.6f else 1f)) {
             drawRoundRect(
                 lerp(colors.surfaceVariant, colors.secondary, position),
                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(center.y),

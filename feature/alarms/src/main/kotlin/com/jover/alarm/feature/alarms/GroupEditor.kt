@@ -158,6 +158,7 @@ internal fun GroupEditor(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CascadeRamp(group: AlarmGroup, change: (Int) -> Unit) {
     val seconds = group.firstSeconds
@@ -167,10 +168,12 @@ private fun CascadeRamp(group: AlarmGroup, change: (Int) -> Unit) {
             Text("Нарастание первого звонка", Modifier.weight(1f))
             Text("$seconds с", color = colors.primary, style = MaterialTheme.typography.titleMedium)
         }
-        Slider(seconds.toFloat(), { change(it.roundToInt()) }, Modifier.semantics {
-            contentDescription = "Нарастание первого звонка"
-            stateDescription = "$seconds с"
-        }, valueRange = 5f..120f)
+        CompositionLocalProvider(LocalRippleConfiguration provides null) {
+            Slider(seconds.toFloat(), { change(it.roundToInt()) }, Modifier.semantics {
+                contentDescription = "Нарастание первого звонка"
+                stateDescription = "$seconds с"
+            }, valueRange = 5f..120f)
+        }
         val example = (0..2).joinToString("  →  ") { index ->
             val playback = CascadeStep(0, index, 3, seconds).applyTo(group.settings)
             val ms = playback.rampMillis

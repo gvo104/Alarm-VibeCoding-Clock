@@ -43,11 +43,14 @@ internal fun SettingRow(name: String, value: String, source: Source? = null, cli
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ToggleRow(name: String, checked: Boolean, source: Source? = null, change: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         SettingName(name, source)
-        Switch(checked, change)
+        CompositionLocalProvider(LocalRippleConfiguration provides null) {
+            Switch(checked, change)
+        }
     }
 }
 
