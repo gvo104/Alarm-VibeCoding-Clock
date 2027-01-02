@@ -6,6 +6,7 @@ import androidx.room.withTransaction
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalTime
 import java.time.ZoneId
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.*
@@ -19,6 +20,7 @@ sealed interface UndoResult {
     data class Applied(val access: AlarmAccess) : UndoResult
     sealed interface Problem : UndoResult
     data object Stale : Problem
+    data class Silent(val id: String, val time: LocalTime) : Problem
 }
 
 enum class AlarmAccess { Ready, NotificationsDisabled, ExactAlarmsDisabled }
@@ -328,22 +330,24 @@ class AlarmRepository private constructor(
         true
     }
 
-    suspend fun undoSkip(groupId: String, batch: Long): AlarmAccess = change {
-        val group = dao.group(groupId) ?: return@change AlarmAccess.Ready
+    suspend fun undoSkip(groupId: String, batch: Long): UndoResult = change {
+        val group = dao.group(groupId) ?: return@change UndoResult.Stale
         val now = clock.instant()
+        // Validate the entire batch before writing any rows or scheduling any events.
         val changes = dao.members(groupId).mapNotNull { row ->
             val old = row.plan()
-            val skip = old.skipped?.takeIf { it.batch == batch } ?: return@mapNotNull null
+            val skip = old.skipped?.takeIf { it.batch == batch && it.at > now.toEpochMilli() }
+                ?: return@mapNotNull null
             val at = Instant.ofEpochMilli(skip.at)
-            val restored = when {
-                at <= now -> old.copy(skipped = null)
-                !group.enabled -> AlarmPlan(old.alarm.copy(enabled = true), null, pausedAt = at)
-                else -> AlarmPlan(old.alarm.copy(enabled = true), at, skip.repeats,
-                    step = skip.step.takeIf { group.cascade })
-            }
-            old to restored
+            val alarm = old.alarm
+            val settings = alarm.settings.inherit(group.settings, alarm.personal)
+            if (!settings.audible) return@change UndoResult.Silent(alarm.id, alarm.time)
+            val restored = AlarmPlan(alarm.copy(enabled = true, settings = settings), at, skip.repeats,
+                step = skip.step, lastDay = old.lastDay)
+            old to reconcile(restored, restored.alarm, group, now)
         }
-        commitGroup(changes) {}
+        if (changes.isEmpty()) return@change UndoResult.Stale
+        UndoResult.Applied(commitGroup(changes) {})
     }
 
     suspend fun restore(

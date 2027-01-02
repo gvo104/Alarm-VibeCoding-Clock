@@ -147,7 +147,7 @@ class HomeViewModel(private val engine: AlarmEngine) : ViewModel() {
                 access.value
             }
             is HomeAction.SaveGroup -> repository.saveGroup(action.edit)
-            is HomeAction.UndoSkip -> repository.undoSkip(action.groupId, action.batch)
+            is HomeAction.UndoSkip -> handleUndo(repository.undoSkip(action.groupId, action.batch))
             is HomeAction.UndoEdit -> handleUndo(repository.undoEdit(action.saved, action.previous))
             HomeAction.DismissUndoProblem -> {
                 undoProblem.value = null

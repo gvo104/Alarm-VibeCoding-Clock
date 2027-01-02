@@ -114,6 +114,22 @@ fun AlarmsScreen(
         notice = "Отмена недоступна. Время прошло или расписание изменилось"
         currentAction(HomeAction.DismissUndoProblem)
     }
+    val silent = state.undoProblem as? UndoResult.Silent
+    if (silent != null) {
+        val dismiss = { onAction(HomeAction.DismissUndoProblem) }
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text("Пропуск остаётся в силе") },
+            text = {
+                Text("У будильника на ${silent.time.withSecond(0).withNano(0)} выключены звук и вибрация. " +
+                    "Включите мелодию или вибрацию, сохраните и снова нажмите «Отменить пропуск».")
+            },
+            confirmButton = {
+                TextButton(onClick = { dismiss(); editing = silent.id }) { Text("Настроить") }
+            },
+            dismissButton = { TextButton(onClick = dismiss) { Text("Закрыть") } },
+        )
+    }
     if (editing == null) Surface(Modifier.fillMaxSize(), color = colors.background) {
         BoxWithConstraints(Modifier.safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
             val emptyHeight = (maxHeight - 114.dp).coerceAtLeast(0.dp) * .72f

@@ -199,6 +199,41 @@ class AlarmRepositoryTest {
         }
     }
 
+    @Test fun undoSkipRejectsEntireBatchIfOneAlarmWouldBeSilent() = runBlocking {
+        val work = AlarmGroup("Работа")
+        val first = seven.join(work)
+        val other = Alarm(LocalTime.of(7, 10)).join(work)
+        val last = Alarm(LocalTime.of(7, 20)).join(work).copy(
+            personal = setOf(Field.VIBRATION), settings = RingSettings(vibration = Vibration.OFF),
+        )
+        open(sunday).use { repo ->
+            repo.saveGroup(GroupEdit(work))
+            for (alarm in listOf(first, other, last)) repo.save(alarm)
+        }
+        open(sunday.plusSeconds(3600)).use { repo ->
+            val ring = repo.deliver(first)
+            val batch = ring.event!!.at
+            assertTrue(repo.skip(ring, repo.following(ring).targets))
+            val quiet = work.copy(settings = RingSettings(tone = "silent"))
+            repo.saveGroup(GroupEdit(quiet))
+            val skipped = repo.plans.first()
+            val conflict = UndoResult.Silent(last.id, last.time)
+            assertEquals(conflict, repo.undoSkip(work.id, batch))
+            assertEquals(skipped, repo.plans.first())
+            assertTrue(scheduled.isEmpty())
+            repo.saveGroup(GroupEdit(quiet.copy(enabled = false)))
+            assertEquals(conflict, repo.undoSkip(work.id, batch))
+            assertTrue(repo.plans.first().none { it.alarm.enabled })
+            repo.saveGroup(GroupEdit(work.copy(enabled = false)))
+            assertEquals(UndoResult.Applied(AlarmAccess.Ready), repo.undoSkip(work.id, batch))
+            assertTrue(scheduled.isEmpty())
+            assertNotNull(repo.find(last.id)!!.pausedAt)
+            repo.saveGroup(GroupEdit(work))
+            assertEquals(setOf(other.id, last.id), scheduled.map { it.id }.toSet())
+            assertTrue(repo.find(last.id)!!.alarm.settings.audible)
+        }
+    }
+
     @Test fun daySkipAndUndoIncludePendingRepeat() = runBlocking {
         val work = AlarmGroup("Работа")
         val first = seven.join(work)

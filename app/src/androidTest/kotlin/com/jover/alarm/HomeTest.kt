@@ -1,6 +1,7 @@
 package com.jover.alarm
 
 import android.Manifest
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -9,6 +10,7 @@ import com.jover.alarm.core.alarm.AlarmOwner
 import com.jover.alarm.core.designsystem.JoverTheme
 import com.jover.alarm.core.schedule.*
 import com.jover.alarm.feature.alarms.AlarmsScreen
+import com.jover.alarm.feature.alarms.HomeAction
 import com.jover.alarm.feature.alarms.HomeState
 import java.time.Instant
 import java.time.LocalTime
@@ -190,6 +192,28 @@ class HomeTest {
 
 class HomeAccessTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun silentSkipConflictOpensOnlyTheAffectedAlarm() {
+        val now = Instant.parse("2026-12-27T06:00:00Z")
+        val first = Alarm(LocalTime.of(7, 0), enabled = false, label = "Первый")
+        val last = Alarm(LocalTime.of(7, 20), enabled = false, label = "Последний",
+            settings = RingSettings(tone = "silent", vibration = Vibration.OFF))
+        val plans = listOf(first, last).map { it.planAfter(now, UTC) }
+        val state = mutableStateOf(HomeState(plans, AlarmAccess.Ready, true, now,
+            undoProblem = UndoResult.Silent(last.id, last.time)))
+        compose.setContent {
+            JoverTheme {
+                AlarmsScreen("JoverAlarm", state.value, {
+                    assertEquals(HomeAction.DismissUndoProblem, it)
+                    state.value = state.value.copy(undoProblem = null)
+                }, {})
+            }
+        }
+        compose.onNodeWithText("У будильника на 07:20", substring = true).assertExists()
+        compose.onNodeWithText("Настроить").performClick()
+        compose.onNodeWithText("Последний").assertExists()
+        compose.onNodeWithText("Пропуск остаётся в силе").assertDoesNotExist()
+    }
 
     @Test fun missingExactAccessShowsSettingsInsteadOfAnUnconfirmedTime() {
         val now = Instant.parse("2026-12-27T06:00:00Z")
