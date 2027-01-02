@@ -87,7 +87,8 @@ class HomeViewModel(private val engine: AlarmEngine) : ViewModel() {
     private val probeDenied = MutableStateFlow(false)
 
     // Restart the countdown immediately when returning from the background.
-    private val ticks = flow {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val ticks = engine.timeChanges.transformLatest {
         while (true) {
             val now = System.currentTimeMillis()
             emit(Instant.ofEpochMilli(now))
@@ -106,7 +107,7 @@ class HomeViewModel(private val engine: AlarmEngine) : ViewModel() {
         fullScreen.value = engine.canShowFullScreen()
         access.value = engine.access()
         probeDenied.value = access.value == AlarmAccess.NotificationsDisabled && (deniedProbe || probeDenied.value)
-        update { repository.restore() }
+        update { engine.restore() }
     }
 
     fun handle(action: HomeAction) = update {

@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.text.format.DateFormat
+import com.jover.alarm.core.schedule.AlarmAccess
 import com.jover.alarm.core.schedule.AlarmEvent
 import java.util.Date
 import kotlinx.coroutines.MainScope
@@ -24,15 +25,32 @@ class AlarmService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val scope = MainScope()
     private val commands = Mutex()
-    private val queue = ArrayDeque<AlarmState.Ringing>()
+    private var waiting = emptyList<String>()
     private var handledId = 0
     private var current: AlarmState.Ringing? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var output: AlarmOutput? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        engine.ensureChannel()
+    }
+
     override fun onBind(intent: Intent?) = null
 
     override fun onStartCommand(intent: Intent, flags: Int, startId: Int): Int {
+        // AlarmManager used getForegroundService. Even a stale or denied delivery must
+        // enter the foreground before we can discard it. Defer the silent placeholder
+        // and use a separate ID so it cannot suppress the real full-screen notification.
+        if (intent.action == null && current == null) {
+            val checking = Notification.Builder(this, AlarmEngine.CHANNEL)
+                .setSmallIcon(R.drawable.ic_alarm)
+                .setContentTitle(getString(R.string.checking_alarm))
+                .setOnlyAlertOnce(true)
+                .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_DEFERRED)
+                .build()
+            startForeground(CHECKING_ID, checking, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        }
         val parts = intent.data?.pathSegments
         val at = parts?.getOrNull(1)?.toLongOrNull()
         val event = if (at != null) AlarmEvent(parts.first(), at) else null
@@ -44,21 +62,21 @@ class AlarmService : Service() {
                 if (current == null) stopSelf(startId)
             }
         }
-        return START_NOT_STICKY
+        return START_REDELIVER_INTENT
     }
 
     private suspend fun handle(event: AlarmEvent, intent: Intent) {
-        val ring = current
-        if (intent.action == null) {
-            val arrival = engine.begin(event) ?: return
-            if (ring == null) startRinging(arrival)
-            else {
-                queue.addLast(arrival)
-                publish(ring)
-            }
-            return
+        // Permission may have been revoked since AlarmManager accepted this appointment.
+        if (intent.action == null && engine.access() != AlarmAccess.Ready) return
+        if (intent.action == null && event.id != AlarmEngine.RECOVER) engine.begin(event)
+        if (current == null) {
+            playNext()
+        } else if (intent.action == null) {
+            waiting = engine.pending().filterNot { it.event == current?.event }.map { it.title }
+            publish(checkNotNull(current))
         }
-        if (ring == null || ring.event != event) return
+        val ring = current ?: return
+        if (ring.event != event) return
         when (intent.action) {
             STOP -> advance()
             SNOOZE -> if (ring.canSnooze) advance(repeat = true)
@@ -77,19 +95,24 @@ class AlarmService : Service() {
         current = null
         releaseOutput()
         if (repeat != null) engine.repository.repeat(previous.plan, repeat)
-        while (queue.isNotEmpty()) {
-            val next = queue.removeFirst()
-            val alarm = engine.repository.find(next.event.id)?.alarm ?: continue
-            if (alarm.groupId != next.plan.alarm.groupId || (!alarm.enabled && alarm.days.isNotEmpty())) continue
-            if (alarm.groupId?.let { engine.repository.group(it)?.enabled != true } == true) continue
+        else engine.repository.finish(previous.event)
+        playNext()
+    }
+
+    private suspend fun playNext() {
+        val pending = engine.pending()
+        waiting = pending.drop(1).map { it.title }
+        val next = pending.firstOrNull()
+        if (next == null || engine.access() != AlarmAccess.Ready) {
+            engine.present(null)
+        } else {
+            if (next.endsAt == null) engine.repository.started(next.event)
             startRinging(next)
-            return
         }
-        engine.present(null)
     }
 
     private fun publish(ring: AlarmState.Ringing) {
-        val visible = ring.copy(waiting = queue.map { it.title })
+        val visible = ring.copy(waiting = waiting)
         engine.present(visible)
         startForeground(
             NOTIFICATION_ID,
@@ -102,7 +125,8 @@ class AlarmService : Service() {
         current = ring
         publish(ring)
         val settings = ring.plan.playback
-        val duration = settings.seconds * 1000L
+        val duration = ring.endsAt?.let { (it - System.currentTimeMillis()).coerceAtLeast(1L) }
+            ?: (settings.seconds * 1000L)
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "JoverAlarm:ring")
             .apply { if (duration > 0) acquire(duration + 5000) else acquire() }
@@ -168,6 +192,7 @@ class AlarmService : Service() {
     }
 
     companion object {
+        private const val CHECKING_ID = 2
         private const val NOTIFICATION_ID = 1
         private const val SNOOZE = "com.jover.alarm.SNOOZE"
         internal fun snooze(context: Context, event: AlarmEvent) = intent(context, event).setAction(SNOOZE)
