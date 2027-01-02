@@ -15,12 +15,17 @@ data class AlarmSeries(
     val days: Set<DayOfWeek> = emptySet(),
     val date: LocalDate? = null,
     val groupId: String? = null,
+    val settings: RingSettings = RingSettings(),
+    val personal: Set<Field> = emptySet(),
 ) : Serializable {
     init {
         require(count in COUNTS && intervalMinutes in INTERVALS)
         require(start.second == 0 && start.nano == 0)
         require(days.isEmpty() || date == null)
     }
+
+    fun ringSettings(group: AlarmGroup?): RingSettings =
+        settings.inherit(group?.settings ?: RingSettings(), personal)
 
     fun preview(plans: List<AlarmPlan>, now: Instant, zone: ZoneId): SeriesPreview {
         val firstDate = if (days.isEmpty()) {

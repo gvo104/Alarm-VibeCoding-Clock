@@ -196,8 +196,7 @@ fun AlarmsScreen(
                                 days = when {
                                     plan.repeats.manual + plan.repeats.automatic > 0 ->
                                         "Повтор в ${plan.nextAt?.atZone(zone)?.format(DateTimeFormatter.ofPattern("HH:mm"))}"
-                                    alarm.date != null -> alarm.date!!.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.forLanguageTag("ru")))
-                                    else -> alarm.days.summary()
+                                    else -> plan.scheduleLabel(state.now, zone)
                                 },
                                 name = alarm.label,
                                 checked = alarm.enabled,
@@ -227,12 +226,12 @@ fun AlarmsScreen(
                         var menu by rememberSaveable { mutableStateOf(false) }
                         AddButton("Добавить будильник", onClick = { menu = true })
                         DropdownMenu(menu, onDismissRequest = { menu = false }) {
-                            DropdownMenuItem({ Text("Один будильник") }, onClick = {
+                            DropdownMenuItem({ Text("Будильник") }, onClick = {
                                 menu = false
                                 creatingIn = null
                                 editing = ""
                             })
-                            DropdownMenuItem({ Text("Серия будильников") }, onClick = {
+                            DropdownMenuItem({ Text("Серия") }, onClick = {
                                 menu = false
                                 creatingIn = null
                                 seriesOpen = true

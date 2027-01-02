@@ -47,6 +47,15 @@ data class HomeState(
 }
 
 private val dateFormat = DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.forLanguageTag("ru"))
+private val shortDate = DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageTag("ru"))
+
+internal fun AlarmPlan.scheduleLabel(now: Instant, zone: ZoneId): String {
+    if (alarm.days.isNotEmpty()) return alarm.days.summary()
+    val date = (nextAt ?: pausedAt)?.atZone(zone)?.toLocalDate() ?: alarm.date
+    val today = now.atZone(zone).toLocalDate()
+    return if (date != null && date > today.plusDays(1)) "Один раз · ${date.format(shortDate)}"
+    else "Один раз"
+}
 
 // Probes and snoozes can start between wall-clock minutes.
 internal fun nextRefreshMillis(now: Long, plans: List<AlarmPlan>): Long {
