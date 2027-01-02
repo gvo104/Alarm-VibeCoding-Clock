@@ -41,6 +41,18 @@ class HomeStateTest {
         assertTrue(finished.alarms.isEmpty())
     }
 
+    @Test fun twoMinuteProbeRefreshesAtItsActualSecond() {
+        val at = now.plusSeconds(120)
+        val probe = AlarmPlan(seven.alarm.copy(id = AlarmEngine.PROBE), at)
+        val plans = listOf(seven, probe)
+        val wallMinute = now.plusSeconds(40)
+        assertEquals("Сегодня · через 2 мин", nextDetail(now, at, UTC))
+        assertEquals(40_000L, nextRefreshMillis(now.toEpochMilli(), plans))
+        assertEquals(20_000L, nextRefreshMillis(wallMinute.toEpochMilli(), plans))
+        assertEquals("Сегодня · через 1 мин", nextDetail(now.plusSeconds(60), at, UTC))
+        assertEquals(40_000L, nextRefreshMillis(at.toEpochMilli(), plans))
+    }
+
     @Test fun countdownRoundsUpAndUsesLocalDate() {
         assertEquals("Сегодня · через 1 ч", nextDetail(now, seven.nextAt!!, UTC))
         assertEquals("Сегодня · через 1 мин", nextDetail(now, now.plusSeconds(5), UTC))
