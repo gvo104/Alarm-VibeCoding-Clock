@@ -440,6 +440,28 @@ class AlarmRepositoryTest {
         }
     }
 
+    @Test fun seriesAppliesOverridesOnlyToNewAlarms() = runBlocking {
+        val group = AlarmGroup("Работа", settings = RingSettings(seconds = 30))
+        val settings = RingSettings(tone = "silent", vibration = Vibration.DOUBLE, minutes = 3)
+        val fields = setOf(Field.TONE, Field.VIBRATION, Field.MINUTES)
+        val series = AlarmSeries(seven.time, settings = settings, personal = fields)
+        open(sunday).use { repo ->
+            val invalid = series.copy(settings = settings.copy(vibration = Vibration.OFF))
+            assertNull(repo.createSeries(invalid.preview(emptyList(), sunday, UTC)))
+            assertTrue(repo.plans.first().isEmpty())
+            repo.createSeries(series.preview(emptyList(), sunday, UTC))
+            val standalone = repo.plans.first()
+            assertEquals(3, standalone.size)
+            assertTrue(standalone.all { it.alarm.settings == settings && it.alarm.personal.isEmpty() })
+            repo.saveGroup(GroupEdit(group))
+            repo.createSeries(series.copy(groupId = group.id).preview(standalone, sunday, UTC))
+            repo.saveGroup(GroupEdit(group.copy(settings = RingSettings(seconds = 60, minutes = 10))))
+            val grouped = repo.plans.first().map { it.alarm }.filter { it.groupId == group.id }
+            assertEquals(3, grouped.size)
+            assertTrue(grouped.all { it.settings == settings.copy(seconds = 60) && it.personal == fields })
+        }
+    }
+
     @Test fun pausedSeriesSkipsDuplicatesAndKeepsPersonalValues() = runBlocking {
         val group = AlarmGroup("Ночь", enabled = false)
         val existing = seven.copy(enabled = false, settings = RingSettings(minutes = 15)).join(group, true)

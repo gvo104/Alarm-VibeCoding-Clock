@@ -139,7 +139,7 @@ fun AlarmRow(
                     }
                 }
             }
-            JoverSwitch(if (name.isBlank()) label else "$label · $name", checked, onCheckedChange)
+            JoverSwitch(if (name.isBlank()) label else "$label · $name", checked, onCheckedChange, dimmed = paused)
         }
     }
 }

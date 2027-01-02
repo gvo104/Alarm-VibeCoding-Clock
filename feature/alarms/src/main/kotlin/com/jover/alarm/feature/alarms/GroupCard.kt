@@ -14,7 +14,6 @@ import com.jover.alarm.core.designsystem.*
 import com.jover.alarm.core.schedule.*
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 // Keep the sequence stable when the master switch removes Android appointments.
 internal fun AlarmGroup.orderedMembers(state: HomeState): List<AlarmPlan> {
@@ -66,10 +65,13 @@ internal fun GroupCard(
             val days = buildList {
                 if (group.cascade && dates[index] != null && dates[index]?.minusDays(1) == dates.subList(0, index).lastOrNull { it != null })
                     add("Следующий день")
-                add(alarm.date?.format(DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageTag("ru"))) ?: alarm.days.summary())
+                add(plan.scheduleLabel(state.now, zone))
                 if ((plan.skipped?.at ?: 0) > state.now.toEpochMilli()) add("Пропуск")
                 if (plan.isRepeat) add("Повтор в ${plan.nextAt?.atZone(zone)?.format(format)}")
-                if (alarm.personal.isNotEmpty()) add("Свои · ${alarm.personal.size}")
+                if (alarm.personal.isNotEmpty()) {
+                    val count = Field.entries.count { it != Field.FADE && it.hasOverride(alarm.personal) }
+                    add("Свои · $count")
+                }
             }.joinToString(" · ")
             Box(Modifier.fillMaxWidth()) {
                 if (step != null) {

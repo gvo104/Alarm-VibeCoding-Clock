@@ -45,6 +45,8 @@ class GroupsTest {
             compose.onNode(hasAnySibling(hasText("Каскадный подъём")) and isToggleable())
                 .performScrollTo().performClick()
             compose.onNodeWithText("Макс. пауза").assertExists()
+            compose.onNodeWithText("30 с  →  15 с  →  сразу").assertExists()
+            compose.onNodeWithText("Нарастание вне каскада").assertExists()
             compose.onNodeWithText("Сохранить").performClick()
             waitFor(master)
             compose.onNodeWithContentDescription("Каскад, 1 из 2").assertExists()

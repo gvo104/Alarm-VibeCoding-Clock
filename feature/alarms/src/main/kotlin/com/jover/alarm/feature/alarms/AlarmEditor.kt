@@ -98,7 +98,6 @@ fun AlarmEditor(
                         Modifier.fillMaxWidth(), singleLine = true, label = { Text("Подпись") },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }))
-                    ToggleRow("Включён", draft.enabled) { draft = draft.copy(enabled = it) }
                     if (groups.isNotEmpty()) {
                         Membership(draft, groups, onDelete != null, { draft = it }, onSave)
                     }
@@ -106,17 +105,8 @@ fun AlarmEditor(
                         Text("Каскад · ${step.index + 1} из ${step.size}. Нарастанием управляет группа «${group?.name}». Личные настройки сохранятся.",
                             style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                     }
-                    RingEditor(draft.settings, source = { field ->
-                        group?.let {
-                            val personal = field in draft.personal
-                            Source(if (personal) "Своё · вернуть общее" else "Как в группе", highlighted = personal) {
-                                val fields = if (personal) draft.personal - field else draft.personal + field
-                                draft = draft.copy(personal = fields, settings = draft.settings.inherit(group.settings, fields))
-                            }
-                        }
-                    }) { field, settings ->
-                        val fields = if (group == null) emptySet() else draft.personal + field
-                        draft = draft.copy(settings = settings, personal = fields)
+                    PersonalRingEditor(draft.settings, group, draft.personal) { settings, fields ->
+                        draft = draft.copy(settings = settings, personal = if (group == null) emptySet() else fields)
                     }
                     if (onDelete != null) TextButton(onClick = { confirmDelete = true }) { Text("Удалить") }
                 }

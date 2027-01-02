@@ -58,6 +58,8 @@ class AlarmRepository private constructor(
     suspend fun createSeries(preview: SeriesPreview, excludeId: String? = null): SeriesResult? = change {
         val series = preview.series
         val group = series.groupId?.let { dao.group(it) ?: return@change null }
+        val settings = series.ringSettings(group)
+        if (!settings.audible) return@change null
         val appointments = database.withTransaction {
             val candidates = dao.members(series.groupId).filterNot { it.id == excludeId }
             val now = clock.instant()
@@ -65,7 +67,8 @@ class AlarmRepository private constructor(
             val actual = series.preview(candidates.map { it.plan() }, now, zone)
             if (actual != preview || actual.error != null) return@withTransaction null
             val plans = actual.missing.map { slot ->
-                val alarm = Alarm(slot.time, slot.days, date = slot.date).join(group)
+                val alarm = Alarm(slot.time, slot.days, date = slot.date, groupId = group?.id,
+                    settings = settings, personal = if (group == null) emptySet() else series.personal)
                 reconcile(null, alarm, group, now, zone)
             }
             if (plans.isNotEmpty()) dao.insertSeries(plans.map { it.row() })

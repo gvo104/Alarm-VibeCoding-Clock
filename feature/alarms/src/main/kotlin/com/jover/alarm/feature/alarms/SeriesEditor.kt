@@ -49,12 +49,15 @@ internal fun SeriesEditor(
     val cancel = { if (!saving) close() }
     BackHandler(onBack = cancel)
     val group = state.groups.find { it.id == draft.groupId }
+    val settings = draft.ringSettings(group)
+    var expanded by rememberSaveable { mutableStateOf(false) }
     val preview = remember(draft, state.alarms, state.now, zone) { draft.preview(state.alarms, state.now, zone) }
     val error = when {
         draft.groupId != null && group == null -> "Выберите другую группу"
         preview.error == SeriesError.PAST -> "Выберите будущую дату начала"
         preview.error == SeriesError.TOO_LONG -> "Серия должна быть короче суток. Уменьшите количество или интервал."
         preview.missing.isEmpty() -> "Все будильники уже есть"
+        !settings.audible -> "Выберите мелодию или включите вибрацию"
         else -> null
     }
     Surface(Modifier.fillMaxSize(), color = colors.background) {
@@ -86,6 +89,21 @@ internal fun SeriesEditor(
                 if (group?.enabled == false) {
                     Text("Группа на паузе. Звонки не назначатся до её включения.",
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                }
+                Surface(shape = MaterialTheme.shapes.large) {
+                    val summary = when {
+                        group != null && draft.personal.isEmpty() -> "Как в группе"
+                        else -> settings.toneName.ifBlank { "Системная" }
+                    }
+                    SettingRow("Звонок и повторы", if (expanded) "Свернуть" else summary) { expanded = !expanded }
+                }
+                if (expanded) {
+                    Text("Только для новых будильников серии. После создания каждый можно изменить отдельно.",
+                        Modifier.padding(horizontal = 14.dp), color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium)
+                    PersonalRingEditor(settings, group, draft.personal) { updated, fields ->
+                        draft = draft.copy(settings = updated, personal = fields)
+                    }
                 }
                 if (preview.rows.isNotEmpty()) SeriesList(preview)
                 Spacer(Modifier.height(6.dp))

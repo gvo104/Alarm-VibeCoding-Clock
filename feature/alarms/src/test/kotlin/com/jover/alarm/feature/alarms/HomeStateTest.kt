@@ -13,6 +13,18 @@ class HomeStateTest {
     private val seven = Alarm(LocalTime.of(7, 0)).planAfter(now, UTC)
     private val later = Alarm(LocalTime.of(8, 0)).planAfter(now, UTC)
 
+    @Test fun oneShotLabelsMatchWithAndWithoutExplicitDate() {
+        val today = now.atZone(UTC).toLocalDate()
+        for (day in 0L..1L) {
+            val time = if (day == 0L) LocalTime.NOON else LocalTime.MIDNIGHT
+            val alarm = Alarm(time)
+            assertEquals("Один раз", alarm.planAfter(now, UTC).scheduleLabel(now, UTC))
+            assertEquals("Один раз", alarm.copy(date = today.plusDays(day)).planAfter(now, UTC).scheduleLabel(now, UTC))
+        }
+        val future = seven.alarm.copy(date = today.plusDays(2)).planAfter(now, UTC)
+        assertTrue(future.scheduleLabel(now, UTC).startsWith("Один раз · 29"))
+    }
+
     @Test fun nearestUsesDatesAndIgnoresOldOrDisabledRows() {
         val tomorrow = Alarm(LocalTime.of(5, 0)).planAfter(now, UTC)
         val off = Alarm(LocalTime.of(6, 30), enabled = false).planAfter(now, UTC)
@@ -39,6 +51,18 @@ class HomeStateTest {
         val finished = state.copy(plans = listOf(probe.copy(enabled = false).planAfter(now, UTC)))
         assertNull(finished.probe)
         assertTrue(finished.alarms.isEmpty())
+    }
+
+    @Test fun twoMinuteProbeRefreshesAtItsActualSecond() {
+        val at = now.plusSeconds(120)
+        val probe = AlarmPlan(seven.alarm.copy(id = AlarmEngine.PROBE), at)
+        val plans = listOf(seven, probe)
+        val wallMinute = now.plusSeconds(40)
+        assertEquals("Сегодня · через 2 мин", nextDetail(now, at, UTC))
+        assertEquals(40_000L, nextRefreshMillis(now.toEpochMilli(), plans))
+        assertEquals(20_000L, nextRefreshMillis(wallMinute.toEpochMilli(), plans))
+        assertEquals("Сегодня · через 1 мин", nextDetail(now.plusSeconds(60), at, UTC))
+        assertEquals(40_000L, nextRefreshMillis(at.toEpochMilli(), plans))
     }
 
     @Test fun countdownRoundsUpAndUsesLocalDate() {

@@ -1,11 +1,14 @@
 package com.jover.alarm
 
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import com.jover.alarm.core.alarm.AlarmOwner
 import com.jover.alarm.core.alarm.AlarmState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -14,6 +17,25 @@ class DesignDemoTest {
     val compose = createAndroidComposeRule<DesignDemoActivity>()
 
     private fun toggle(name: String) = compose.onNode(hasContentDescription(name) and isToggleable())
+
+    @Test
+    fun pausedGroupDimsItsSwitchesWithoutDisablingThem() {
+        fun brightness(name: String): Float {
+            val pixels = toggle(name).captureToImage().toPixelMap()
+            return pixels[pixels.width / 2, pixels.height / 2].luminance()
+        }
+        val selected = brightness("07:00")
+        val unselected = brightness("07:10")
+        toggle("Работа").performClick()
+        toggle("07:00").assertIsOn().assertIsEnabled()
+        toggle("07:10").assertIsOff().assertIsEnabled()
+        assertTrue(brightness("07:00") < selected)
+        assertTrue(brightness("07:10") < unselected)
+        toggle("07:10").performClick().assertIsOn()
+        toggle("Работа").performClick()
+        toggle("07:10").assertIsOn()
+        assertEquals(selected, brightness("07:00"), 0.01f)
+    }
 
     @Test
     fun groupExpansionAndPauseKeepIndividualSelections() {

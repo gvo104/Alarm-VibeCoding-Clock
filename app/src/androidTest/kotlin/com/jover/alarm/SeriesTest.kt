@@ -43,7 +43,7 @@ class SeriesTest {
     @Test fun cancelThenCreateAndEditTheMiddleAlarm() = withGroup { repo, group ->
         val initial = runBlocking { repo.plans.first() }
         compose.onNodeWithContentDescription("Добавить будильник").performClick()
-        compose.onNodeWithText("Серия будильников").performClick()
+        compose.onNodeWithText("Серия").performClick()
         enterTime()
         compose.onNodeWithText("Будни").performClick()
         for (time in listOf("08:00", "08:05", "08:10")) compose.onNodeWithText(time).assertExists()
@@ -82,14 +82,54 @@ class SeriesTest {
         enterTime()
         compose.onNodeWithText("Будни").performClick()
         compose.onNodeWithText("Уже есть · выключен").assertExists()
+        compose.onNodeWithText("Звонок и повторы").performScrollTo().performClick()
+        compose.onNodeWithText("Мелодия").performScrollTo().performClick()
+        waitFor(hasText("Без звука"))
+        compose.onNodeWithText("Без звука").performClick()
+        compose.onNodeWithText("Вибрация").performScrollTo().performClick()
+        waitFor(hasText("Выключена"))
+        compose.onNodeWithText("Выключена").performClick()
+        compose.onNodeWithText("Создать 2 будильника").assertDoesNotExist()
+        compose.onNodeWithText("Вибрация").performScrollTo().performClick()
+        waitFor(hasText("Двойная"))
+        compose.onNodeWithText("Двойная").performClick()
+        compose.activityRule.scenario.recreate()
+        waitFor(hasText("Создать 2 будильника"))
         compose.onNodeWithText("Создать 2 будильника").performClick()
         waitFor(hasText("2 из 3 · Группа выключена"))
         assertEquals(existing, runBlocking { repo.find(existing.id)!!.alarm })
+        val created = runBlocking { repo.plans.first().map { it.alarm }.filter { it.groupId == group.id && it != existing } }
+        assertEquals(2, created.size)
+        assertTrue(created.all { it.personal == setOf(Field.TONE, Field.VIBRATION) &&
+            it.settings.tone == "silent" && it.settings.vibration == Vibration.DOUBLE && it.settings.minutes == 15 })
         compose.onNodeWithText("＋ Серия").performScrollTo().performClick()
         enterTime()
         compose.onNodeWithText("Будни").performClick()
         compose.onNodeWithText("Все будильники уже есть").assertExists()
         compose.onNodeWithText("Создать", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Отмена").performClick()
+    }
+
+    @Test fun immediateStartAndRestoreGroupRamp() = withGroup { repo, group ->
+        val alarm = Alarm(LocalTime.of(9, 15), enabled = false).join(group)
+        runBlocking { repo.save(alarm) }
+        waitFor(hasText("09:15"))
+        compose.onNodeWithText("09:15").performClick()
+        compose.onNodeWithText("Включён").assertDoesNotExist()
+        compose.onNodeWithText("Нарастание").performScrollTo().performClick()
+        compose.onNodeWithText("Сразу").performClick()
+        compose.onNodeWithText("Начальный уровень").assertDoesNotExist()
+        compose.onNodeWithText("Сохранить").performClick()
+        waitFor(hasText("Свои · 1", substring = true))
+        val saved = runBlocking { repo.find(alarm.id)!!.alarm }
+        assertFalse(saved.enabled)
+        assertFalse(saved.settings.fade)
+        compose.onNodeWithText("09:15").performClick()
+        compose.onNodeWithText("Своё · вернуть общее", useUnmergedTree = true)
+            .performScrollTo().performClick()
+        compose.onNodeWithText("Начальный уровень").assertExists()
+        compose.onNodeWithText("Сохранить").performClick()
+        waitFor(hasText("09:15"))
+        compose.waitUntil(5000) { runBlocking { repo.find(alarm.id)!!.alarm == alarm } }
     }
 }

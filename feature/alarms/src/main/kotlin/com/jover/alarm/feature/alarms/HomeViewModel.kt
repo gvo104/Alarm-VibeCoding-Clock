@@ -47,6 +47,23 @@ data class HomeState(
 }
 
 private val dateFormat = DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.forLanguageTag("ru"))
+private val shortDate = DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageTag("ru"))
+
+internal fun AlarmPlan.scheduleLabel(now: Instant, zone: ZoneId): String {
+    if (alarm.days.isNotEmpty()) return alarm.days.summary()
+    val date = (nextAt ?: pausedAt)?.atZone(zone)?.toLocalDate() ?: alarm.date
+    val today = now.atZone(zone).toLocalDate()
+    return if (date != null && date > today.plusDays(1)) "Один раз · ${date.format(shortDate)}"
+    else "Один раз"
+}
+
+// Probes and snoozes can start between wall-clock minutes.
+internal fun nextRefreshMillis(now: Long, plans: List<AlarmPlan>): Long {
+    val minute = 60_000L
+    val wallTick = minute - now % minute
+    val next = plans.mapNotNull { it.event?.at }.filter { it > now }.minOrNull() ?: return wallTick
+    return minOf(wallTick, (next - now - 1) % minute + 1)
+}
 
 internal fun nextDetail(now: Instant, at: Instant, zone: ZoneId): String {
     val today = now.atZone(zone).toLocalDate()
@@ -86,18 +103,18 @@ class HomeViewModel(private val engine: AlarmEngine) : ViewModel() {
     private val seriesStatus = MutableStateFlow<SeriesStatus>(SeriesStatus.Idle)
     private val probeDenied = MutableStateFlow(false)
 
-    // Restart the countdown immediately when returning from the background.
+    // Sample time together with each new schedule so it never inherits an old tick.
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private val ticks = engine.timeChanges.transformLatest {
-        while (true) {
-            val now = System.currentTimeMillis()
-            emit(Instant.ofEpochMilli(now))
-            delay(60_000L - now % 60_000L)
+    private val schedule = combine(repository.plans, engine.timeChanges) { plans, _ -> plans }
+        .transformLatest { plans ->
+            while (true) {
+                val now = System.currentTimeMillis()
+                emit(plans to Instant.ofEpochMilli(now))
+                delay(nextRefreshMillis(now, plans))
+            }
         }
-    }
 
-    private val schedule = combine(repository.plans, repository.groups, ::Pair)
-    val home = combine(schedule, access, fullScreen, ticks, probeDenied) { (plans, groups), access, full, now, denied ->
+    val home = combine(schedule, repository.groups, access, fullScreen, probeDenied) { (plans, now), groups, access, full, denied ->
         HomeState(plans, access, full, now, denied, groups)
     }
         .combine(seriesStatus) { screen, status -> screen.copy(seriesStatus = status) }
